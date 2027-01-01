@@ -61,6 +61,22 @@ export class Gateway {
     return account;
   }
 
+  linkSession(accountId: string, session: string): void {
+    if (!this.secretBox) throw new Error("secret box required to store sessions");
+    if (!this.store.getAccount(accountId)) throw new Error("account not found");
+    this.store.setSessionEnc(accountId, this.secretBox.encrypt(session));
+    this.store.setAccountHealth(accountId, "healthy");
+  }
+
+  setAccountHealth(accountId: string, health: MerchantAccount["health"]): void {
+    if (!this.store.getAccount(accountId)) throw new Error("account not found");
+    this.store.setAccountHealth(accountId, health);
+  }
+
+  hasSession(accountId: string): boolean {
+    return this.store.getSessionEnc(accountId) !== null;
+  }
+
   createInvoice(input: CreateInvoiceInput): Invoice {
     const existing = this.store.getInvoiceByIdempotency(input.idempotencyKey);
     if (existing) return existing;

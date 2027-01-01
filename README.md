@@ -54,6 +54,7 @@ wallet, detected from the feed, invoice marked paid.
 | Sessions | AES-256-GCM encrypted at rest, GoPay refresh-token rotation handled |
 | Runtime | Node 22.12+, TypeScript, SQLite, **zero runtime dependencies** |
 | Safety | Read-only adapters. No withdraw, refund, or settings calls, ever |
+| Dashboard | Built-in payment-only admin at `/admin`, four themes, no build step |
 
 ## How it works
 
@@ -201,6 +202,23 @@ const ok = verifyWebhook(
 | `POST /v1/invoices/:id/cancel` | API | Cancel a pending invoice |
 | `POST /v1/invoices/:id/simulate-paid` | admin | Sandbox: mark paid |
 
+## Dashboard
+
+Open `/admin` on the gateway itself and sign in with `ADMIN_KEY`.
+It is payment-only and deliberately simple: merchant accounts and
+session health, recent invoices, manual approval, poll-now, connect
+ShopeePay by pasting the merchant token, connect GoPay with an OTP
+(the static QRIS is pulled from GoBiz automatically), and a test
+invoice form. Sessions are stored encrypted and never shown again.
+
+Four themes ship for everyone, switchable in the top bar and
+remembered per browser: **Studio** (light, shadcn-style), **Kaku
+QRIS** (dark, sharp corners, orange and green blocks, the default),
+**Dark Ops** (monospace monitoring), and **Minimal** (top bar, no
+sidebar). Set the default for your deployment with `DASHBOARD_THEME`.
+The dashboard is server-rendered by the gateway process itself:
+no frontend build, no extra dependencies, no external assets.
+
 ## Configuration
 
 | Variable | Required | Default | Meaning |
@@ -212,6 +230,7 @@ const ok = verifyWebhook(
 | `DATABASE_PATH` | | `./qris-gateway.db` | SQLite file |
 | `PORT` | | `8787` | Listen port |
 | `POLL_INTERVAL_MS` | | `10000` | Feed polling interval while invoices pending |
+| `DASHBOARD_THEME` | | `kaku` | Default dashboard theme: `studio`, `kaku`, `ops`, or `minimal` |
 
 ## Design decisions worth knowing
 
@@ -243,7 +262,8 @@ src/
   pool.ts           weighted round robin with caps and cooldown
   store.ts          SQLite persistence
   crypto.ts         AES-256-GCM sessions, HMAC webhooks
-  server.ts         HTTP API and polling loop
+  server.ts         HTTP API, admin routes, polling loop
+  dashboard.ts      payment-only admin dashboard, four themes
   providers/
     shopeepay.ts    partner-web store list and transaction feed
     gopay.ts        GoID OTP login, refresh, merchant analytics feed
@@ -257,14 +277,14 @@ test/               node:test suites, synthetic fixtures only
 npm test
 ```
 
-Twelve tests cover EMV conversion, unique-code allocation without
+Fourteen tests cover EMV conversion, unique-code allocation without
 collisions, round robin and health, exact matching with anti-replay,
 signed webhooks, expiry, and both provider adapters against mock feeds
 including GoPay token refresh.
 
 ## Roadmap
 
-- Admin dashboard: connect accounts, OTP login, reconciliation queue
+- Reconciliation queue for unmatched payments in the dashboard
 - SDKs for TypeScript, PHP/Laravel, and Python
 - Optional PostgreSQL store for multi-instance deployments
 

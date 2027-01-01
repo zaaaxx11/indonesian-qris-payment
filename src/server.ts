@@ -4,6 +4,8 @@ import { Store } from "./store.ts";
 import { SecretBox } from "./crypto.ts";
 import { ShopeePayAdapter } from "./providers/shopeepay.ts";
 import { GoPayAdapter } from "./providers/gopay.ts";
+import { isDashboardTheme, renderDashboard, type DashboardTheme } from "./dashboard.ts";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 
 // Environment:
 //   PORT                listen port (default 8787)
@@ -13,6 +15,7 @@ import { GoPayAdapter } from "./providers/gopay.ts";
 //   ENCRYPTION_KEY      64-char hex AES-256 key for merchant sessions
 //   WEBHOOK_SECRET      HMAC secret for outbound webhooks
 //   POLL_INTERVAL_MS    provider polling interval while invoices pending (default 10000)
+//   DASHBOARD_THEME     studio | kaku | ops | minimal (default kaku)
 
 const apiKey = process.env.API_KEY ?? "";
 const adminKey = process.env.ADMIN_KEY ?? "";
@@ -25,7 +28,11 @@ const store = new Store(process.env.DATABASE_PATH ?? "./qris-gateway.db");
 const secretBox = process.env.ENCRYPTION_KEY ? new SecretBox(process.env.ENCRYPTION_KEY) : null;
 const gateway = new Gateway(store, secretBox, { webhookSecret: process.env.WEBHOOK_SECRET ?? "" });
 gateway.registerAdapter(new ShopeePayAdapter());
-gateway.registerAdapter(new GoPayAdapter());
+const gopayAdapter = new GoPayAdapter();
+gateway.registerAdapter(gopayAdapter);
+const dashboardTheme: DashboardTheme = isDashboardTheme(process.env.DASHBOARD_THEME)
+  ? process.env.DASHBOARD_THEME : "kaku";
+const adminSessions = new Set<string>();
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json" });
@@ -48,11 +55,126 @@ function authorized(req: IncomingMessage, key: string): boolean {
   return req.headers.authorization === `Bearer ${key}`;
 }
 
+function keyMatches(given: string, expected: string): boolean {
+  const a = Buffer.from(given); const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function adminAuthorized(req: IncomingMessage): boolean {
+  if (authorized(req, adminKey)) return true;
+  const cookie = req.headers.cookie ?? "";
+  const match = cookie.match(/(?:^|;\s*)qris_admin=([^;]+)/);
+  return match ? adminSessions.has(match[1]) : false;
+}
+
+function accountView(account: ReturnType<Store["listAccounts"]>[number]) {
+  const { staticQris: _staticQris, ...rest } = account;
+  return { ...rest, hasSession: gateway.hasSession(account.id) };
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   const path = url.pathname;
   try {
     if (path === "/healthz") return json(res, 200, { ok: true });
+
+    if ((path === "/admin" || path === "/") && req.method === "GET") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(renderDashboard(dashboardTheme));
+    }
+
+    if (path === "/admin/api/login" && req.method === "POST") {
+      const b = await readBody(req);
+      if (!keyMatches(String(b.admin_key ?? ""), adminKey)) return json(res, 401, { error: "admin key salah" });
+      const token = randomBytes(32).toString("hex");
+      adminSessions.add(token);
+      res.setHeader("set-cookie", `qris_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`);
+      return json(res, 200, { ok: true });
+    }
+
+    if (path.startsWith("/admin/api/")) {
+      if (!adminAuthorized(req)) return json(res, 401, { error: "unauthorized" });
+      if (path === "/admin/api/logout" && req.method === "POST") {
+        const match = (req.headers.cookie ?? "").match(/(?:^|;\s*)qris_admin=([^;]+)/);
+        if (match) adminSessions.delete(match[1]);
+        res.setHeader("set-cookie", "qris_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+        return json(res, 200, { ok: true });
+      }
+      if (path === "/admin/api/overview" && req.method === "GET") {
+        const accounts = store.listAccounts();
+        const invoices = store.listInvoices(50);
+        const dayStart = Math.floor((Date.now() + 7 * 3600_000) / 86400_000) * 86400_000 - 7 * 3600_000;
+        const paidToday = invoices.filter((i) => i.status === "paid" && (i.paidAt ?? 0) >= dayStart);
+        return json(res, 200, {
+          accounts: accounts.map(accountView), invoices,
+          stats: {
+            accounts: accounts.length,
+            healthyAccounts: accounts.filter((a) => a.health === "healthy").length,
+            pending: store.pendingInvoices().length,
+            paidToday: paidToday.length,
+            paidAmountToday: paidToday.reduce((sum, i) => sum + i.totalAmount, 0),
+          },
+        });
+      }
+      if (path === "/admin/api/accounts" && req.method === "POST") {
+        const b = await readBody(req);
+        const account = gateway.addAccount({
+          provider: b.provider as "shopeepay" | "gopay",
+          label: String(b.label ?? ""), staticQris: String(b.static_qris ?? ""),
+          session: b.session ? String(b.session) : undefined,
+        });
+        return json(res, 201, { account: accountView(account) });
+      }
+      const healthMatch = path.match(/^\/admin\/api\/accounts\/([^/]+)\/health$/);
+      if (healthMatch && req.method === "POST") {
+        const b = await readBody(req);
+        const health = String(b.health ?? "");
+        if (health !== "healthy" && health !== "disabled") return json(res, 400, { error: "health must be healthy or disabled" });
+        gateway.setAccountHealth(healthMatch[1], health);
+        return json(res, 200, { ok: true });
+      }
+      if (path === "/admin/api/gopay/otp" && req.method === "POST") {
+        const b = await readBody(req);
+        const result = await gopayAdapter.requestOtp(String(b.phone ?? ""));
+        return json(res, 200, { otp_token: result.otpToken ?? "" });
+      }
+      if (path === "/admin/api/gopay/verify" && req.method === "POST") {
+        const b = await readBody(req);
+        const session = await gopayAdapter.verifyOtp(String(b.otp ?? ""), String(b.otp_token ?? ""));
+        const merchants = await gopayAdapter.listMerchants(JSON.stringify(session));
+        const merchant = merchants.find((m) => m.qrString);
+        if (!merchant?.qrString) throw new Error("GoPay login ok but no static QRIS found on merchant");
+        const existing = store.listAccounts("gopay").find((a) => a.merchantName === merchant.name);
+        if (existing) {
+          gateway.linkSession(existing.id, JSON.stringify(session));
+          return json(res, 200, { account: accountView(store.getAccount(existing.id) ?? existing) });
+        }
+        const account = gateway.addAccount({
+          provider: "gopay", label: merchant.name || "GoPay",
+          staticQris: merchant.qrString, session: JSON.stringify(session),
+        });
+        return json(res, 201, { account: accountView(account) });
+      }
+      if (path === "/admin/api/invoices" && req.method === "POST") {
+        const b = await readBody(req);
+        const invoice = gateway.createInvoice({
+          amount: Number(b.amount), reference: "dashboard-test",
+          idempotencyKey: `dashboard-${Date.now()}-${randomBytes(4).toString("hex")}`,
+          provider: b.provider as "shopeepay" | "gopay" | undefined,
+        });
+        return json(res, 201, { invoice });
+      }
+      const approveMatch = path.match(/^\/admin\/api\/invoices\/([^/]+)\/approve$/);
+      if (approveMatch && req.method === "POST") {
+        return json(res, 200, { invoice: gateway.approveManually(approveMatch[1], "dashboard") });
+      }
+      if (path === "/admin/api/poll" && req.method === "POST") {
+        const result = await gateway.pollOnce();
+        return json(res, 200, { matched: result.matched.length, errors: result.errors.map((e) => e.error) });
+      }
+      return json(res, 404, { error: "not found" });
+    }
+
 
     if (path === "/v1/accounts" && req.method === "POST") {
       if (!authorized(req, adminKey)) return json(res, 401, { error: "unauthorized" });

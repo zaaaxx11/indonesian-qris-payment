@@ -101,6 +101,11 @@ export class Store {
     return row ? rowToInvoice(row) : null;
   }
 
+  listInvoices(limit = 50): Invoice[] {
+    const rows = this.db.prepare("SELECT * FROM invoices ORDER BY created_at DESC LIMIT ?").all(limit);
+    return (rows as Record<string, unknown>[]).map(rowToInvoice);
+  }
+
   pendingInvoices(accountId?: string): Invoice[] {
     const rows = accountId
       ? this.db.prepare("SELECT * FROM invoices WHERE status = 'pending' AND account_id = ?").all(accountId)
