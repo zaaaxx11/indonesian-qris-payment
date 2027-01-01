@@ -11,7 +11,7 @@ Membangun gateway QRIS self-hosted open source yang lebih baik dari referensi ya
 - Dua provider saja: **ShopeePay Merchant** dan **GoPay Merchant (GoBiz)**.
 - Deteksi pembayaran lewat sesi login merchant milik pengguna sendiri (OTP atau token sesi), read-only.
 - QRIS dinamis EMVCo per invoice dengan kode unik.
-- **Round robin antar akun/store merchant** milik pengguna untuk membagi beban polling dan transaksi, lengkap dengan health check, batas harian per akun, cooldown, dan circuit breaker.
+- **Round robin antar akun/store merchant** milik pengguna untuk membagi beban polling dan transaksi, lengkap dengan health check, cooldown, dan circuit breaker. Tanpa batas harian, akun berjalan sampai provider mendorong balik lalu cooldown.
 - Webhook bertanda tangan HMAC ke aplikasi pengguna, API key, dashboard admin, mode simulasi untuk testing.
 - Diunggah ke GitHub publik supaya bisa dipakai semua orang, self-hosted di server masing-masing. Tidak ada layanan SaaS terpusat yang memegang token orang lain.
 
@@ -81,7 +81,7 @@ Round robin hanya fitur, bukan syarat. Pengguna boleh mendaftarkan satu akun saj
 Setiap akun/store merchant yang didaftarkan pengguna menjadi satu node di pool:
 
 - Data per node: provider, nama merchant, NMID, payload QRIS statis, sesi terenkripsi, status health, batas transaksi dan nominal harian yang diatur pengguna, cooldown sampai kapan.
-- Pemilihan node per invoice: weighted round robin di antara node sehat yang belum menyentuh batas hariannya. Invoice menempel (sticky) ke node terpilih sampai lunas atau kedaluwarsa, karena QR yang ditampilkan adalah QR node itu.
+- Pemilihan node per invoice: weighted round robin di antara node sehat yang tidak sedang cooldown. Invoice menempel (sticky) ke node terpilih sampai lunas atau kedaluwarsa, karena QR yang ditampilkan adalah QR node itu.
 - Kode unik dialokasikan per node, sehingga dua invoice di node berbeda boleh memakai total yang sama tanpa tabrakan pencocokan. Untuk Azezmen kode unik tetap random +Rp100 sampai +Rp200 sesuai keputusan owner.
 - Polling dikelompokkan per node dan hanya untuk node yang punya invoice pending. Interval dasar 10 detik dengan jitter, backoff eksponensial saat error, berhenti total saat tidak ada invoice pending.
 - Circuit breaker: respons 401/403 beruntun atau sesi kedaluwarsa menandai node tidak sehat, invoice baru dialihkan ke node lain, owner diberi tahu untuk login ulang. Invoice pending di node sakit tetap bisa di-approve manual.
@@ -99,7 +99,7 @@ Untuk aplikasi pengguna, semua dengan API key dan idempotency key:
 
 Untuk admin (dashboard dan API admin terpisah):
 
-- Kelola akun merchant: tambah akun, unggah atau tempel QRIS statis, tautkan sesi lewat OTP atau token manual, lihat health, atur batas harian, nonaktifkan node.
+- Kelola akun merchant: tambah akun, unggah atau tempel QRIS statis, tautkan sesi lewat OTP atau token manual, lihat health, nonaktifkan node.
 - Daftar invoice dan transaksi mutasi yang cocok, approve manual dengan alasan tercatat, antrean rekonsiliasi untuk pembayaran tak cocok.
 - Kelola API key aplikasi, webhook secret, dan audit log.
 
@@ -138,7 +138,7 @@ Fase 3, provider GoPay/GoBiz:
 
 Fase 4, pool round robin + dashboard:
 
-- Multi-akun dua provider, weighted round robin, batas harian, cooldown, sticky invoice.
+- Multi-akun dua provider, weighted round robin, cooldown, sticky invoice.
 - Dashboard admin: akun, health, invoice, rekonsiliasi, approve manual, audit log.
 
 Fase 5, rilis publik GitHub:
