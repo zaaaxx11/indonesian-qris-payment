@@ -70,7 +70,7 @@ button.ghost{background:transparent;color:var(--text);border-color:var(--border)
 <section id="login" class="panel hidden">
   <div class="brand">QRIS Payment<small>Payment dashboard</small></div>
   <p class="sub">Masuk dengan admin key gateway ini.</p>
-  <form id="loginForm"><label>Admin key<input type="password" id="adminKey" autocomplete="current-password" required></label>
+  <form id="loginForm"><label>Admin key<input type="password" id="adminKey" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
   <button type="submit" style="width:100%">Masuk</button></form>
   <div id="loginMsg" class="msg hidden"></div>
 </section>

@@ -34,3 +34,14 @@ test("event log autoprunes old entries, revenue splits per provider", () => {
   assert.equal(store.listEvents().length, 1);
   assert.deepEqual(store.revenueSince(now - 86400_000), []);
 });
+
+test("admin key is never stored in the browser", async () => {
+  const { renderDashboard } = await import("../src/dashboard.ts");
+  const html = renderDashboard("kaku");
+  assert.match(html, /id="adminKey" autocomplete="off"/);
+  assert.doesNotMatch(html, /localStorage\.setItem\("[^"]*(key|admin)/i);
+  assert.doesNotMatch(html, /sessionStorage/);
+  // Only theme and day/night preferences may persist locally.
+  const stored = [...html.matchAll(/localStorage\.setItem\("([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(stored)].sort(), ["qris-dashboard-mode", "qris-dashboard-theme"]);
+});
