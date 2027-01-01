@@ -171,6 +171,9 @@ payment identifies itself.
 
 ### Webhooks
 
+Full website integration guide with webhook receivers in Node.js, PHP,
+and Python: [docs/INTEGRATION.md](docs/INTEGRATION.md) (Bahasa Indonesia).
+
 Events: `payment.paid`, `invoice.expired`, `invoice.cancelled`.
 Deliveries are persisted and retried with backoff. Verify before trusting:
 
