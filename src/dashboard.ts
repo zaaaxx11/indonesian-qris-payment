@@ -136,18 +136,23 @@ button.ghost{background:transparent;color:var(--text);border-color:var(--border)
       <div id="eventTable"></div>
     </section>
 
-    <div class="grid" id="connect">
-      <section class="panel" id="connect-shopee">
-        <h2>Hubungkan ShopeePay</h2>
+    <div class="grid" id="connect" style="grid-template-columns:1fr 1fr">
+      <section class="panel" id="connect-panel">
+        <div class="top"><h2>Hubungkan akun</h2>
+          <div class="themes" id="connectTabs">
+            <button class="ghost on" data-connect-tab="shopee" style="border-color:var(--orange);color:var(--orange)">ShopeePay</button>
+            <button class="ghost" data-connect-tab="gopay" style="border-color:#00aed6;color:#00aed6">GoPay</button>
+          </div>
+        </div>
+        <div id="connect-shopee">
         <form id="shopeeForm">
           <label>Label<input name="label" placeholder="ShopeePay utama" required></label>
           <label>Payload QRIS statis<textarea name="static_qris" rows="3" required></textarea></label>
           <label>Token merchant B:<textarea name="session" rows="2" required autocomplete="off"></textarea></label>
           <button type="submit">Simpan akun ShopeePay</button>
         </form>
-      </section>
-      <section class="panel" id="connect-gopay">
-        <h2>Hubungkan GoPay</h2>
+        </div>
+        <div id="connect-gopay" class="hidden">
         <form id="gopayOtpForm">
           <label>Nomor HP merchant<input name="phone" inputmode="tel" placeholder="08xxxxxxxxxx" required></label>
           <button type="submit" class="ghost">Kirim OTP</button>
@@ -157,6 +162,7 @@ button.ghost{background:transparent;color:var(--text);border-color:var(--border)
           <button type="submit">Verifikasi dan simpan akun GoPay</button>
         </form>
         <p class="sub">QRIS statis diambil otomatis dari merchant GoBiz setelah OTP benar. Sesi tersimpan terenkripsi dan tidak pernah ditampilkan lagi.</p>
+        </div>
       </section>
       <section class="panel">
         <h2>Buat invoice tes</h2>
@@ -278,10 +284,22 @@ async function load() {
     document.getElementById("login").classList.remove("hidden");
   }
 }
-document.getElementById("connectShopeeBtn").onclick = () =>
-  document.getElementById("connect-shopee").scrollIntoView({ behavior: "smooth" });
-document.getElementById("connectGopayBtn").onclick = () =>
-  document.getElementById("connect-gopay").scrollIntoView({ behavior: "smooth" });
+function showConnectTab(which) {
+  document.getElementById("connect-shopee").classList.toggle("hidden", which !== "shopee");
+  document.getElementById("connect-gopay").classList.toggle("hidden", which !== "gopay");
+  document.querySelectorAll("#connectTabs button").forEach(b =>
+    b.classList.toggle("on", b.dataset.connectTab === which));
+}
+document.querySelectorAll("#connectTabs button").forEach(b =>
+  b.onclick = () => showConnectTab(b.dataset.connectTab));
+document.getElementById("connectShopeeBtn").onclick = () => {
+  showConnectTab("shopee");
+  document.getElementById("connect-panel").scrollIntoView({ behavior: "smooth" });
+};
+document.getElementById("connectGopayBtn").onclick = () => {
+  showConnectTab("gopay");
+  document.getElementById("connect-panel").scrollIntoView({ behavior: "smooth" });
+};
 document.getElementById("loginForm").onsubmit = async e => {
   e.preventDefault();
   try {
