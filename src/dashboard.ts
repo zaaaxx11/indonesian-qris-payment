@@ -100,6 +100,10 @@ button.ghost{background:transparent;color:var(--text);border-color:var(--border)
         <button data-provider="shopeepay" style="flex:1;padding:14px;font-size:15px;background:var(--orange);border-color:var(--orange);color:#fff">ShopeePay</button>
         <button data-provider="gopay" style="flex:1;padding:14px;font-size:15px;background:#00aed6;border-color:#00aed6;color:#fff">GoPay</button>
       </div>
+      <div class="row" style="margin-top:10px">
+        <button id="connectShopeeBtn" style="flex:1;padding:14px;font-size:15px;background:transparent;border:2px solid var(--orange);color:var(--orange)">+ Hubungkan ShopeePay</button>
+        <button id="connectGopayBtn" style="flex:1;padding:14px;font-size:15px;background:transparent;border:2px solid #00aed6;color:#00aed6">+ Hubungkan GoPay</button>
+      </div>
     </section>
     <section class="panel" style="margin-bottom:12px">
       <div class="top"><h2>Summary revenue</h2>
@@ -274,6 +278,10 @@ async function load() {
     document.getElementById("login").classList.remove("hidden");
   }
 }
+document.getElementById("connectShopeeBtn").onclick = () =>
+  document.getElementById("connect-shopee").scrollIntoView({ behavior: "smooth" });
+document.getElementById("connectGopayBtn").onclick = () =>
+  document.getElementById("connect-gopay").scrollIntoView({ behavior: "smooth" });
 document.getElementById("loginForm").onsubmit = async e => {
   e.preventDefault();
   try {
