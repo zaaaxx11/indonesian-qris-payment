@@ -61,6 +61,8 @@ html[data-theme="kaku"] .badge{border-radius:0}
 .paid,.healthy{color:var(--green);font-weight:800}.pending,.cooldown{color:var(--amber);font-weight:800}
 .expired,.cancelled,.unhealthy,.disabled{color:var(--red);font-weight:800}
 .msg{margin:0 0 12px;padding:10px 12px;border:var(--bw) solid var(--edge);border-radius:var(--radius);background:var(--panel);box-shadow:var(--shadow-sm);font-weight:600}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:99;max-width:min(92vw,560px);padding:12px 16px;border:var(--bw) solid var(--edge);border-radius:var(--radius);background:var(--panel);color:var(--text);box-shadow:var(--shadow);font-weight:700;text-align:center}
+button[disabled]{opacity:.55;cursor:wait}
 /* Chooser bar */
 .chooser{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:12px 18px;border-bottom:3px solid var(--edge);background:var(--panel)}
 .chooser .group{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
@@ -372,7 +374,24 @@ const rupiah = n => "Rp" + Number(n).toLocaleString("id-ID");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const providerLabel = p => p === "shopeepay" ? "ShopeePay" : p === "gopay" ? "GoPay" : "Semua provider";
 const perluCek = i => i.status === "pending" && Date.now() > i.createdAt + (i.expiresAt - i.createdAt) / 2;
-function showMsg(text, id) { const el = document.getElementById(id || "msg"); el.textContent = text; el.classList.remove("hidden"); }
+let toastTimer = null;
+function showMsg(text, id) {
+  const el = document.getElementById(id || "msg");
+  el.textContent = text; el.classList.remove("hidden");
+  // Toast fixed at the bottom so feedback is visible wherever the button was.
+  let toast = document.getElementById("toast");
+  if (!toast) { toast = document.createElement("div"); toast.id = "toast"; toast.className = "toast"; document.body.appendChild(toast); }
+  toast.textContent = text; toast.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add("hidden"), 6000);
+}
+function busy(form, label) {
+  const btn = form.querySelector("button[type=submit]") || form.querySelector("button");
+  if (!btn) return () => {};
+  const original = btn.textContent;
+  btn.disabled = true; btn.textContent = label;
+  return () => { btn.disabled = false; btn.textContent = original; };
+}
 async function api(path, options) {
   const res = await fetch(path, Object.assign({ headers: { "content-type": "application/json" } }, options || {}));
   const body = await res.json().catch(() => ({}));
@@ -488,19 +507,27 @@ function renderAll() {
     "<span>Theme: " + esc(document.documentElement.dataset.theme) + " " + esc(document.documentElement.dataset.mode) + "</span>";
   document.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => {
     if (!confirm("Approve manual invoice ini? Pastikan mutasi sudah kamu cek sendiri.")) return;
-    await api("/admin/api/invoices/" + b.dataset.approve + "/approve", { method: "POST", body: "{}" }); load();
+    try { await api("/admin/api/invoices/" + b.dataset.approve + "/approve", { method: "POST", body: "{}" });
+      showMsg("Invoice di-approve manual."); load();
+    } catch (err) { showMsg(err.message); }
   });
   document.querySelectorAll("[data-cooldown-start]").forEach(b => b.onclick = async () => {
-    await api("/admin/api/accounts/" + b.dataset.cooldownStart + "/cooldown", { method: "POST",
-      body: JSON.stringify({ minutes: lastData.settings.cooldownBaseMinutes }) }); load();
+    try { await api("/admin/api/accounts/" + b.dataset.cooldownStart + "/cooldown", { method: "POST",
+      body: JSON.stringify({ minutes: lastData.settings.cooldownBaseMinutes }) });
+      showMsg("Cooldown dimulai."); load();
+    } catch (err) { showMsg(err.message); }
   });
   document.querySelectorAll("[data-cooldown-end]").forEach(b => b.onclick = async () => {
-    await api("/admin/api/accounts/" + b.dataset.cooldownEnd + "/cooldown", { method: "POST",
-      body: JSON.stringify({ minutes: 0 }) }); load();
+    try { await api("/admin/api/accounts/" + b.dataset.cooldownEnd + "/cooldown", { method: "POST",
+      body: JSON.stringify({ minutes: 0 }) });
+      showMsg("Cooldown diakhiri."); load();
+    } catch (err) { showMsg(err.message); }
   });
   document.querySelectorAll("[data-toggle]").forEach(b => b.onclick = async () => {
-    await api("/admin/api/accounts/" + b.dataset.toggle + "/health", { method: "POST",
-      body: JSON.stringify({ health: b.dataset.health === "disabled" ? "healthy" : "disabled" }) }); load();
+    try { await api("/admin/api/accounts/" + b.dataset.toggle + "/health", { method: "POST",
+      body: JSON.stringify({ health: b.dataset.health === "disabled" ? "healthy" : "disabled" }) });
+      showMsg("Status akun diubah."); load();
+    } catch (err) { showMsg(err.message); }
   });
 }
 async function load() {
@@ -553,11 +580,11 @@ document.getElementById("connectGopayBtn").onclick = () => {
   document.getElementById("connect-panel").scrollIntoView({ behavior: "smooth" });
 };
 document.getElementById("loginForm").onsubmit = async e => {
-  e.preventDefault();
+  e.preventDefault(); const done = busy(e.target, "Memeriksa...");
   try {
     await api("/admin/api/login", { method: "POST", body: JSON.stringify({ admin_key: document.getElementById("adminKey").value }) });
     document.getElementById("adminKey").value = ""; load();
-  } catch (err) { showMsg(err.message, "loginMsg"); }
+  } catch (err) { showMsg(err.message, "loginMsg"); } finally { done(); }
 };
 document.getElementById("logout").onclick = async () => { await api("/admin/api/logout", { method: "POST", body: "{}" }); load(); };
 async function pollNow() {
@@ -568,18 +595,20 @@ async function pollNow() {
 document.getElementById("pollNow").onclick = pollNow;
 document.getElementById("pollNow2").onclick = pollNow;
 document.getElementById("cooldownRules").onsubmit = async e => {
+  const done = busy(e.target, "Menyimpan...");
   e.preventDefault(); const f = new FormData(e.target);
   try { await api("/admin/api/settings", { method: "POST", body: JSON.stringify({
       cooldown_base_minutes: Number(f.get("base")), cooldown_max_minutes: Number(f.get("max")) }) });
     showMsg("Aturan cooldown tersimpan."); load();
-  } catch (err) { showMsg(err.message); }
+  } catch (err) { showMsg(err.message); } finally { done(); }
 };
 document.getElementById("pruneForm").onsubmit = async e => {
+  const done = busy(e.target, "Memprune...");
   e.preventDefault(); const f = new FormData(e.target);
   try { const r = await api("/admin/api/logs/prune", { method: "POST",
       body: JSON.stringify({ log_retention_days: Number(f.get("retention")) }) });
     showMsg("Prune selesai: " + r.pruned.events + " log dan " + r.pruned.deliveries + " webhook selesai dihapus."); load();
-  } catch (err) { showMsg(err.message); }
+  } catch (err) { showMsg(err.message); } finally { done(); }
 };
 // QRIS payload decoder: EMVCo TLV parse + CRC16-CCITT check, fully local.
 function crc16(str) {
@@ -647,28 +676,32 @@ document.getElementById("qrisImage").addEventListener("change", async e => {
   } catch (err) { box.textContent = "Decode gagal: " + err.message; }
 });
 document.getElementById("shopeeForm").onsubmit = async e => {
+  const done = busy(e.target, "Menyimpan akun...");
   e.preventDefault(); const f = new FormData(e.target);
   try { await api("/admin/api/accounts", { method: "POST", body: JSON.stringify({
     provider: "shopeepay", label: f.get("label") || "ShopeePay utama",
     static_qris: f.get("static_qris"), session: f.get("session") }) });
     e.target.reset(); showMsg("Akun ShopeePay tersimpan."); load();
-  } catch (err) { showMsg(err.message); }
+  } catch (err) { showMsg(err.message); } finally { done(); }
 };
 let otpToken = "";
 document.getElementById("gopayOtpForm").onsubmit = async e => {
+  const done = busy(e.target, "Mengirim OTP...");
   e.preventDefault(); const f = new FormData(e.target);
   try { const r = await api("/admin/api/gopay/otp", { method: "POST", body: JSON.stringify({ phone: f.get("phone") }) });
     otpToken = r.otp_token || ""; showMsg("OTP terkirim. Masukkan kodenya di bawah.");
-  } catch (err) { showMsg(err.message); }
+  } catch (err) { showMsg(err.message); } finally { done(); }
 };
 document.getElementById("gopayVerifyForm").onsubmit = async e => {
+  const done = busy(e.target, "Memverifikasi...");
   e.preventDefault(); const f = new FormData(e.target);
   try { const r = await api("/admin/api/gopay/verify", { method: "POST",
       body: JSON.stringify({ otp: f.get("otp"), otp_token: otpToken }) });
     e.target.reset(); otpToken = ""; showMsg("Akun GoPay tersimpan: " + r.account.merchantName); load();
-  } catch (err) { showMsg(err.message); }
+  } catch (err) { showMsg(err.message); } finally { done(); }
 };
 document.getElementById("invoiceForm").onsubmit = async e => {
+  const done = busy(e.target, "Membuat QR...");
   e.preventDefault(); const f = new FormData(e.target);
   try { const r = await api("/admin/api/invoices", { method: "POST", body: JSON.stringify({
       amount: Number(f.get("amount")), provider: f.get("provider") || undefined,
@@ -678,7 +711,7 @@ document.getElementById("invoiceForm").onsubmit = async e => {
       " = " + rupiah(r.invoice.baseAmount) + " + kode unik " + r.invoice.uniqueCode +
       '<br><span class="mono">' + esc(r.invoice.qrPayload) + "</span>";
     load();
-  } catch (err) { showMsg(err.message); }
+  } catch (err) { showMsg(err.message); } finally { done(); }
 };
 load();
 setInterval(() => { if (!document.getElementById("app").classList.contains("hidden")) load(); }, 15000);
