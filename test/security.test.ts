@@ -79,3 +79,13 @@ test("provider transaction can be claimed exactly once (anti-replay)", () => {
   assert.equal(store.claimTransaction("tx-1", "acc-1", "inv-2", Date.now()), false);
   assert.equal(store.claimTransaction("tx-1", "acc-2", "inv-3", Date.now()), false);
 });
+
+test("default payment timeout is 15 minutes", () => {
+  const gateway = freshGateway();
+  const inv = gateway.createInvoice({ amount: 1000, reference: "exp", idempotencyKey: "exp-1" });
+  assert.equal(inv.expiresAt - inv.createdAt, 15 * 60_000);
+  const custom = gateway.createInvoice({
+    amount: 1000, reference: "exp2", idempotencyKey: "exp-2", expiresInSeconds: 300,
+  });
+  assert.equal(custom.expiresAt - custom.createdAt, 300_000);
+});

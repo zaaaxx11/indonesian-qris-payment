@@ -239,6 +239,7 @@ no frontend build, no extra dependencies, no external assets.
 | `WEBHOOK_SECRET` | yes | | HMAC secret for outbound webhooks |
 | `HOST` | | `127.0.0.1` | Bind address, reverse proxy in front for public access |
 | `ENABLE_SIMULATE_PAID` | | off | Sandbox simulate-paid endpoint switch |
+| `INVOICE_EXPIRY_MINUTES` | | `15` | Default payment timeout in minutes, per-invoice `expires_in` overrides |
 | `DATABASE_PATH` | | `./qris-gateway.db` | SQLite file |
 | `PORT` | | `8787` | Listen port |
 | `POLL_INTERVAL_MS` | | `10000` | Feed polling interval while invoices pending |

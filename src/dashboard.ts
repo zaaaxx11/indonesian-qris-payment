@@ -168,6 +168,7 @@ button.ghost{background:transparent;color:var(--text);border-color:var(--border)
         <h2>Buat invoice tes</h2>
         <form id="invoiceForm">
           <label>Nominal dasar (Rp)<input name="amount" type="number" min="1" value="1000" required></label>
+          <label>Timeout bayar (menit)<input name="expiry_minutes" type="number" min="1" max="1440" value="15"></label>
           <label>Provider<select name="provider"><option value="">Round robin</option><option value="shopeepay">ShopeePay</option><option value="gopay">GoPay</option></select></label>
           <button type="submit">Buat invoice</button>
         </form>
@@ -337,7 +338,8 @@ document.getElementById("gopayVerifyForm").onsubmit = async e => {
 document.getElementById("invoiceForm").onsubmit = async e => {
   e.preventDefault(); const f = new FormData(e.target);
   try { const r = await api("/admin/api/invoices", { method: "POST", body: JSON.stringify({
-      amount: Number(f.get("amount")), provider: f.get("provider") || undefined }) });
+      amount: Number(f.get("amount")), provider: f.get("provider") || undefined,
+      expiry_minutes: Number(f.get("expiry_minutes")) || undefined }) });
     document.getElementById("invoiceResult").textContent =
       r.invoice.id + " total " + rupiah(r.invoice.totalAmount) + " payload: " + r.invoice.qrPayload;
     load();

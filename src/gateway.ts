@@ -9,7 +9,7 @@ import type { CreateInvoiceInput, Invoice, MerchantAccount, ProviderName } from 
 export interface GatewayOptions {
   uniqueCodeMin?: number; // default 100
   uniqueCodeMax?: number; // default 200
-  defaultExpirySeconds?: number; // default 1800
+  defaultExpirySeconds?: number; // default 900 (15 minutes)
   webhookSecret?: string;
   now?: () => number;
 }
@@ -33,7 +33,7 @@ export class Gateway {
     this.opts = {
       uniqueCodeMin: opts.uniqueCodeMin ?? 100,
       uniqueCodeMax: opts.uniqueCodeMax ?? 200,
-      defaultExpirySeconds: opts.defaultExpirySeconds ?? 1800,
+      defaultExpirySeconds: opts.defaultExpirySeconds ?? 900,
       webhookSecret: opts.webhookSecret ?? "",
       now: opts.now ?? (() => Date.now()),
     };

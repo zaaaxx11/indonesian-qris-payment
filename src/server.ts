@@ -19,6 +19,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 //   LOG_RETENTION_DAYS  event log autoprune window (default 30)
 //   HOST                bind address (default 127.0.0.1, put a reverse proxy in front)
 //   ENABLE_SIMULATE_PAID  "true" enables the sandbox simulate-paid endpoint (default off)
+//   INVOICE_EXPIRY_MINUTES  default payment timeout in minutes (default 15)
 
 const apiKey = process.env.API_KEY ?? "";
 const adminKey = process.env.ADMIN_KEY ?? "";
@@ -34,7 +35,11 @@ const simulateEnabled = process.env.ENABLE_SIMULATE_PAID === "true";
 
 const store = new Store(process.env.DATABASE_PATH ?? "./qris-gateway.db");
 const secretBox = process.env.ENCRYPTION_KEY ? new SecretBox(process.env.ENCRYPTION_KEY) : null;
-const gateway = new Gateway(store, secretBox, { webhookSecret: process.env.WEBHOOK_SECRET ?? "" });
+const expiryMinutes = Number(process.env.INVOICE_EXPIRY_MINUTES ?? 15);
+const gateway = new Gateway(store, secretBox, {
+  webhookSecret: process.env.WEBHOOK_SECRET ?? "",
+  defaultExpirySeconds: Number.isFinite(expiryMinutes) && expiryMinutes > 0 ? expiryMinutes * 60 : 900,
+});
 const shopeeAdapter = new ShopeePayAdapter();
 gateway.registerAdapter(shopeeAdapter);
 const gopayAdapter = new GoPayAdapter();
@@ -230,6 +235,7 @@ const server = createServer(async (req, res) => {
         const b = await readBody(req);
         const invoice = gateway.createInvoice({
           amount: Number(b.amount), reference: "dashboard-test",
+          expiresInSeconds: b.expiry_minutes ? Number(b.expiry_minutes) * 60 : undefined,
           idempotencyKey: `dashboard-${Date.now()}-${randomBytes(4).toString("hex")}`,
           provider: b.provider as "shopeepay" | "gopay" | undefined,
         });
