@@ -326,6 +326,12 @@ and may conflict with provider terms. Use your own accounts, at your own
 risk, and move to official APIs when your onboarding completes. This
 software never withdraws, refunds, or moves money.
 
+## Contributing
+
+- **Bug report:** [open an issue](https://github.com/zaaaxx11/indonesian-qris-payment/issues/new?template=bug_report.md) with steps to reproduce. Never paste merchant tokens, OTPs, or API keys.
+- **Contribute:** read [CONTRIBUTING.md](CONTRIBUTING.md), then send a pull request. Provider feed changes and adapter fixes are especially welcome.
+- **Security:** see [SECURITY.md](SECURITY.md) for private reporting.
+
 ## License
 
 [MIT](LICENSE) © 2027 Mafaza Bagas Pratista
