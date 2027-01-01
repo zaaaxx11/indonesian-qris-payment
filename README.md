@@ -200,7 +200,7 @@ const ok = verifyWebhook(
 | `GET /v1/accounts` | admin | List accounts and health |
 | `GET /v1/invoices/:id` | API | Invoice status |
 | `POST /v1/invoices/:id/cancel` | API | Cancel a pending invoice |
-| `POST /v1/invoices/:id/simulate-paid` | admin | Sandbox: mark paid |
+| `POST /v1/invoices/:id/simulate-paid` | admin | Sandbox: mark paid, only with `ENABLE_SIMULATE_PAID=true` |
 
 ## Dashboard
 
@@ -235,8 +235,10 @@ no frontend build, no extra dependencies, no external assets.
 | --- | --- | --- | --- |
 | `API_KEY` | yes | | Invoice API key for your application |
 | `ADMIN_KEY` | yes | | Account management key, must differ from `API_KEY` |
-| `ENCRYPTION_KEY` | for sessions | | 64 hex chars, AES-256-GCM session encryption |
-| `WEBHOOK_SECRET` | | | HMAC secret for outbound webhooks |
+| `ENCRYPTION_KEY` | yes | | 64 hex chars, AES-256-GCM session encryption |
+| `WEBHOOK_SECRET` | yes | | HMAC secret for outbound webhooks |
+| `HOST` | | `127.0.0.1` | Bind address, reverse proxy in front for public access |
+| `ENABLE_SIMULATE_PAID` | | off | Sandbox simulate-paid endpoint switch |
 | `DATABASE_PATH` | | `./qris-gateway.db` | SQLite file |
 | `PORT` | | `8787` | Listen port |
 | `POLL_INTERVAL_MS` | | `10000` | Feed polling interval while invoices pending |
@@ -292,6 +294,22 @@ Twenty tests cover EMV conversion, unique-code allocation without
 collisions, round robin and health, exact matching with anti-replay,
 signed webhooks, expiry, and both provider adapters against mock feeds
 including GoPay token refresh.
+
+## Security notes
+
+- Run **one instance** per database. Allocation and matching are
+  atomic inside SQLite transactions, but two processes polling the
+  same provider account still double the provider load.
+- Callback URLs must be public HTTPS. Private, loopback, CGNAT and
+  IPv6-mapped hosts are rejected and redirects are not followed.
+  DNS rebinding is a deployment concern: firewall outbound traffic
+  from the gateway to internal services.
+- A payment refunded at the provider after matching does not
+  un-pay the invoice. The feed model cannot see chargebacks, so
+  reconcile refunds manually for high-value plans.
+- The admin key can approve payments manually. Treat it like a
+  bank credential, keep the dashboard behind your reverse proxy,
+  and leave `ENABLE_SIMULATE_PAID` off in production.
 
 ## Roadmap
 

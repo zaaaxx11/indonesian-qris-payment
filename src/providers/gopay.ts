@@ -106,7 +106,7 @@ export class GoPayAdapter implements ProviderAdapter {
   async requestOtp(phoneNumber: string): Promise<{ otpToken?: string }> {
     const subscriber = phoneNumber.replace(/[^0-9]/g, "").replace(/^62/, "").replace(/^0+/, "");
     const res = await this.fetchFn(`${GOBIZ_BASE}/goid/login/request`, {
-      method: "POST",
+      method: "POST", signal: AbortSignal.timeout(15_000),
       headers: headers({ accessToken: "", refreshToken: "", merchantId: "", deviceId: this.deviceId }, false),
       body: JSON.stringify({ client_id: CLIENT_ID, phone_number: subscriber, country_code: "62" }),
     });
@@ -127,7 +127,7 @@ export class GoPayAdapter implements ProviderAdapter {
 
   private async tokenRequest(data: Record<string, string>, grantType: string): Promise<Omit<GoPaySession, "merchantId">> {
     const res = await this.fetchFn(`${GOBIZ_BASE}/goid/token`, {
-      method: "POST",
+      method: "POST", signal: AbortSignal.timeout(15_000),
       headers: headers({ accessToken: "", refreshToken: "", merchantId: "", deviceId: this.deviceId }, false),
       body: JSON.stringify({ client_id: CLIENT_ID, data, grant_type: grantType }),
     });
@@ -161,7 +161,7 @@ export class GoPayAdapter implements ProviderAdapter {
   // --- Read-only merchant data ---
 
   private async get<T>(url: string, session: GoPaySession): Promise<T> {
-    const res = await this.fetchFn(url, { headers: headers(session, true) });
+    const res = await this.fetchFn(url, { headers: headers(session, true), signal: AbortSignal.timeout(15_000) });
     if (res.status === 429) throw new ProviderRateLimitError();
     if (res.status === 401) throw new SessionExpiredError("GoPay access token rejected");
     if (!res.ok) throw new Error(`GoPay GET ${new URL(url).pathname} HTTP ${res.status}`);
@@ -176,7 +176,7 @@ export class GoPayAdapter implements ProviderAdapter {
   async listMerchants(sessionBlob: string): Promise<{ id: string; name: string; qrString?: string }[]> {
     const session = parseGoPaySession(sessionBlob);
     const res = await this.fetchFn(`${GOBIZ_BASE}/v1/merchants/search`, {
-      method: "POST",
+      method: "POST", signal: AbortSignal.timeout(15_000),
       headers: headers(session, true),
       body: JSON.stringify({ from: 0, size: 50, _source: ["id", "merchant_name", "outlet_name", "pops"] }),
     });

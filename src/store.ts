@@ -43,6 +43,20 @@ export class Store {
     `);
   }
 
+  // Atomic unit: claim + transition + webhook outbox commit together
+  // or not at all. BEGIN IMMEDIATE also serializes multi-instance use.
+  transaction<T>(fn: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   addAccount(a: MerchantAccount, sessionEnc: string | null): void {
     this.db.prepare(`INSERT INTO accounts
       (id, provider, label, merchant_name, nmid, static_qris, session_enc, weight,
@@ -133,8 +147,9 @@ export class Store {
       this.db.prepare("INSERT INTO seen_transactions (tx_id, account_id, invoice_id, seen_at) VALUES (?, ?, ?, ?)")
         .run(txId, accountId, invoiceId, now);
       return true;
-    } catch {
-      return false;
+    } catch (err) {
+      if (String(err).includes("UNIQUE") || String(err).includes("constraint")) return false;
+      throw err; // disk full / locked must surface, not look like replay
     }
   }
 

@@ -48,6 +48,7 @@ export class ShopeePayAdapter implements ProviderAdapter {
   private async post<T>(path: string, session: ShopeeSession, data: Record<string, unknown>): Promise<T> {
     const res = await this.fetchFn(PAY_BASE + path, {
       method: "POST",
+      signal: AbortSignal.timeout(15_000),
       headers: {
         "content-type": "application/json",
         Origin: "https://partner.shopee.co.id",

@@ -51,6 +51,9 @@ export class Gateway {
       throw new Error("provider must be shopeepay or gopay");
     }
     if (!input.label || input.label.length > 100) throw new Error("label required, max 100 chars");
+    if (input.weight !== undefined && (!Number.isInteger(input.weight) || input.weight < 1 || input.weight > 100)) {
+      throw new Error("weight must be integer 1-100");
+    }
     const info = inspectQris(input.staticQris);
     if (info.dynamic) throw new Error("staticQris must be a static payload (tag 01 = 11)");
     const account: MerchantAccount = {
@@ -60,7 +63,7 @@ export class Gateway {
       health: "healthy", cooldownUntil: null, createdAt: this.opts.now(),
     };
     const sessionEnc = input.session
-      ? (this.secretBox ? this.secretBox.encrypt(input.session) : (() => { throw new Error("secret box required to store sessions"); })())
+      ? (this.secretBox ? this.secretBox.encrypt(input.session, account.id) : (() => { throw new Error("secret box required to store sessions"); })())
       : null;
     this.store.addAccount(account, sessionEnc);
     this.store.addEvent("account.connected", `${input.provider} account connected: ${account.merchantName}`,
@@ -71,7 +74,7 @@ export class Gateway {
   linkSession(accountId: string, session: string): void {
     if (!this.secretBox) throw new Error("secret box required to store sessions");
     if (!this.store.getAccount(accountId)) throw new Error("account not found");
-    this.store.setSessionEnc(accountId, this.secretBox.encrypt(session));
+    this.store.setSessionEnc(accountId, this.secretBox.encrypt(session, accountId));
     this.store.setAccountHealth(accountId, "healthy");
   }
 
@@ -82,6 +85,7 @@ export class Gateway {
 
   // Manual cooldown from the dashboard, and clearing it early.
   cooldownAccount(accountId: string, minutes: number): void {
+    if (!Number.isFinite(minutes) || minutes > 1440) throw new Error("minutes must be a number up to 1440");
     const account = this.store.getAccount(accountId);
     if (!account) throw new Error("account not found");
     if (minutes <= 0) {
@@ -102,7 +106,15 @@ export class Gateway {
 
   createInvoice(input: CreateInvoiceInput): Invoice {
     const existing = this.store.getInvoiceByIdempotency(input.idempotencyKey);
-    if (existing) return existing;
+    if (existing) {
+      if (existing.baseAmount !== input.amount || existing.reference !== input.reference) {
+        throw new Error("idempotency key already used with different amount or reference");
+      }
+      return existing;
+    }
+    if (input.expiresInSeconds !== undefined && !Number.isFinite(input.expiresInSeconds)) {
+      throw new Error("expires_in must be a number");
+    }
     if (!Number.isInteger(input.amount) || input.amount <= 0 || input.amount > 100_000_000) {
       throw new Error("amount must be positive integer rupiah, max 100000000");
     }
@@ -115,16 +127,23 @@ export class Gateway {
     }
     if (input.callbackUrl) assertSafeCallbackUrl(input.callbackUrl);
     const now = this.opts.now();
+    return this.store.transaction(() => this.createInvoiceInner(input, now));
+  }
+
+  private createInvoiceInner(input: CreateInvoiceInput, now: number): Invoice {
     const account = this.pool.pick(now, input.provider);
     const pendingTotals = new Set(this.store.pendingInvoices(account.id).map((i) => i.totalAmount));
-    let uniqueCode = 0;
-    let total = 0;
-    for (let attempt = 0; attempt < 200; attempt++) {
-      uniqueCode = randomInt(this.opts.uniqueCodeMin, this.opts.uniqueCodeMax + 1);
-      total = input.amount + uniqueCode;
-      if (!pendingTotals.has(total)) break;
-      if (attempt === 199) throw new Error("unique code space exhausted for this account and amount");
+    // Pick uniformly from the codes still free for this amount, so a
+    // nearly-full code space cannot fail by unlucky retries.
+    const freeCodes: number[] = [];
+    for (let code = this.opts.uniqueCodeMin; code <= this.opts.uniqueCodeMax; code++) {
+      if (!pendingTotals.has(input.amount + code)) freeCodes.push(code);
     }
+    if (freeCodes.length === 0) {
+      throw new Error("unique code space exhausted for this account and amount");
+    }
+    const uniqueCode = freeCodes[randomInt(freeCodes.length)];
+    const total = input.amount + uniqueCode;
     const invoice: Invoice = {
       id: newId("inv"), reference: input.reference, accountId: account.id,
       provider: account.provider, baseAmount: input.amount, uniqueCode,
@@ -144,10 +163,14 @@ export class Gateway {
   cancelInvoice(id: string): Invoice {
     const inv = this.store.getInvoice(id);
     if (!inv) throw new Error("invoice not found");
-    if (inv.status === "pending" && this.store.transitionInvoice(id, "cancelled")) {
-      const updated = { ...inv, status: "cancelled" as const };
-      this.queueWebhook(updated, "invoice.cancelled");
-      return updated;
+    if (inv.status === "pending") {
+      const updated = this.store.transaction(() => {
+        if (!this.store.transitionInvoice(id, "cancelled")) return null;
+        const u = { ...inv, status: "cancelled" as const };
+        this.queueWebhook(u, "invoice.cancelled");
+        return u;
+      });
+      if (updated) return updated;
     }
     return inv;
   }
@@ -158,13 +181,15 @@ export class Gateway {
     if (!inv) throw new Error("invoice not found");
     if (inv.status !== "pending") return inv;
     const now = this.opts.now();
-    if (this.store.transitionInvoice(id, "paid", { matchedTxId: `manual:${note}`, paidAt: now })) {
-      const updated = { ...inv, status: "paid" as const, paidAt: now, matchedTxId: `manual:${note}` };
+    const updated = this.store.transaction(() => {
+      if (!this.store.transitionInvoice(id, "paid", { matchedTxId: `manual:${note}`, paidAt: now })) return null;
+      const u = { ...inv, status: "paid" as const, paidAt: now, matchedTxId: `manual:${note}` };
       this.store.addEvent("payment.manual", `invoice ${id} approved manually (${note})`,
         { provider: inv.provider, accountId: inv.accountId, now });
-      this.queueWebhook(updated, "payment.paid");
-      return updated;
-    }
+      this.queueWebhook(u, "payment.paid");
+      return u;
+    });
+    if (updated) return updated;
     return this.store.getInvoice(id) ?? inv;
   }
 
@@ -199,7 +224,7 @@ export class Gateway {
       try {
         const pending = this.store.pendingInvoices(accountId);
         const since = Math.min(...pending.map((i) => i.createdAt)) - 5 * 60_000;
-        const txs = await adapter.listRecentTransactions(account, this.secretBox.decrypt(sessionEnc), since);
+        const txs = await adapter.listRecentTransactions(account, this.secretBox.decrypt(sessionEnc, accountId), since);
         this.rateLimitStreak.delete(accountId);
         for (const tx of txs) {
           if (tx.status !== "completed") continue;
@@ -207,14 +232,23 @@ export class Gateway {
             (i) => i.status === "pending" && i.totalAmount === tx.amount && tx.occurredAt >= i.createdAt - 60_000 && tx.occurredAt <= i.expiresAt + 5 * 60_000,
           );
           if (!invoice) continue;
-          if (!this.store.claimTransaction(tx.id, accountId, invoice.id, now)) continue;
-          if (this.store.transitionInvoice(invoice.id, "paid", { matchedTxId: tx.id, paidAt: now })) {
-            const updated = { ...invoice, status: "paid" as const, paidAt: now, matchedTxId: tx.id };
-            matched.push(updated);
+          // Claim + transition + webhook outbox in ONE transaction:
+          // a crash or a racing cancel can no longer consume the
+          // provider transaction without paying the invoice.
+          const updated = this.store.transaction(() => {
+            const current = this.store.getInvoice(invoice.id);
+            if (!current || current.status !== "pending") return null;
+            if (!this.store.claimTransaction(tx.id, accountId, invoice.id, now)) return null;
+            if (!this.store.transitionInvoice(invoice.id, "paid", { matchedTxId: tx.id, paidAt: now })) {
+              throw new Error("transition lost after claim, rolling back");
+            }
+            const u = { ...invoice, status: "paid" as const, paidAt: now, matchedTxId: tx.id };
             this.store.addEvent("payment.matched", `invoice ${invoice.id} paid ${invoice.totalAmount} tx ${tx.id}`,
               { provider: account.provider, accountId, now });
-            this.queueWebhook(updated, "payment.paid");
-          }
+            this.queueWebhook(u, "payment.paid");
+            return u;
+          });
+          if (updated) matched.push(updated);
         }
       } catch (err) {
         if (err instanceof SessionExpiredError) {
@@ -238,7 +272,7 @@ export class Gateway {
       } finally {
         const refreshed = adapter.consumeRefreshedSession?.(accountId);
         if (refreshed && this.secretBox) {
-          this.store.setSessionEnc(accountId, this.secretBox.encrypt(refreshed));
+          this.store.setSessionEnc(accountId, this.secretBox.encrypt(refreshed, accountId));
         }
         this.pollInFlight.delete(accountId);
       }
@@ -282,6 +316,8 @@ export class Gateway {
       try {
         const res = await fetchFn(String(d.url), {
           method: "POST",
+          redirect: "manual",
+          signal: AbortSignal.timeout(10_000),
           headers: {
             "content-type": "application/json",
             "x-qris-event": String(d.event),
@@ -324,11 +360,14 @@ export function assertSafeCallbackUrl(raw: string): void {
   if (v4) {
     const [a, b] = [Number(v4[1]), Number(v4[2])];
     if (a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 168) || (a === 169 && b === 254) || a >= 224) {
+        (a === 192 && b === 168) || (a === 169 && b === 254) || a >= 224 ||
+        (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)) ||
+        (a === 192 && b === 0)) {
       throw new Error("callback_url host not allowed");
     }
   }
-  if (host.includes(":") && (host === "::1" || host.startsWith("fe80") || host.startsWith("fc") || host.startsWith("fd"))) {
+  if (host.includes(":") && (host === "::1" || host === "::" || host.startsWith("fe80") ||
+      host.startsWith("fc") || host.startsWith("fd") || host.startsWith("::ffff:"))) {
     throw new Error("callback_url host not allowed");
   }
 }

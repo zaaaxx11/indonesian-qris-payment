@@ -8,15 +8,22 @@ export class SecretBox {
     if (key.length !== 32) throw new Error("encryption key must be 32 bytes hex (64 chars)");
     this.key = key;
   }
-  encrypt(plain: string): string {
+  // AAD binds ciphertext to its account: a session blob copied to
+  // another account row will not decrypt there. v1 blobs (no AAD)
+  // still decrypt for migration.
+  encrypt(plain: string, aad?: string): string {
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.key, iv);
+    if (aad) cipher.setAAD(Buffer.from(aad));
     const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
-    return [iv, cipher.getAuthTag(), enc].map((b) => b.toString("base64url")).join(".");
+    const body = [iv, cipher.getAuthTag(), enc].map((b) => b.toString("base64url")).join(".");
+    return aad ? `v2.${body}` : body;
   }
-  decrypt(blob: string): string {
-    const [iv, tag, enc] = blob.split(".").map((s) => Buffer.from(s, "base64url"));
+  decrypt(blob: string, aad?: string): string {
+    const v2 = blob.startsWith("v2.");
+    const [iv, tag, enc] = (v2 ? blob.slice(3) : blob).split(".").map((s) => Buffer.from(s, "base64url"));
     const decipher = createDecipheriv("aes-256-gcm", this.key, iv);
+    if (v2 && aad) decipher.setAAD(Buffer.from(aad));
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
   }

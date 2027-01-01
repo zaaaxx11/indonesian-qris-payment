@@ -17,6 +17,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 //   POLL_INTERVAL_MS    provider polling interval while invoices pending (default 10000)
 //   DASHBOARD_THEME     studio | kaku | ops | minimal (default kaku)
 //   LOG_RETENTION_DAYS  event log autoprune window (default 30)
+//   HOST                bind address (default 127.0.0.1, put a reverse proxy in front)
+//   ENABLE_SIMULATE_PAID  "true" enables the sandbox simulate-paid endpoint (default off)
 
 const apiKey = process.env.API_KEY ?? "";
 const adminKey = process.env.ADMIN_KEY ?? "";
@@ -24,11 +26,17 @@ if (!apiKey || !adminKey || apiKey === adminKey) {
   console.error("API_KEY and ADMIN_KEY are required and must differ");
   process.exit(1);
 }
+if (!process.env.ENCRYPTION_KEY || !process.env.WEBHOOK_SECRET) {
+  console.error("ENCRYPTION_KEY and WEBHOOK_SECRET are required (sessions and signed webhooks)");
+  process.exit(1);
+}
+const simulateEnabled = process.env.ENABLE_SIMULATE_PAID === "true";
 
 const store = new Store(process.env.DATABASE_PATH ?? "./qris-gateway.db");
 const secretBox = process.env.ENCRYPTION_KEY ? new SecretBox(process.env.ENCRYPTION_KEY) : null;
 const gateway = new Gateway(store, secretBox, { webhookSecret: process.env.WEBHOOK_SECRET ?? "" });
-gateway.registerAdapter(new ShopeePayAdapter());
+const shopeeAdapter = new ShopeePayAdapter();
+gateway.registerAdapter(shopeeAdapter);
 const gopayAdapter = new GoPayAdapter();
 gateway.registerAdapter(gopayAdapter);
 const dashboardTheme: DashboardTheme = isDashboardTheme(process.env.DASHBOARD_THEME)
@@ -106,7 +114,8 @@ const server = createServer(async (req, res) => {
       }
       const b = await readBody(req);
       if (!keyMatches(String(b.admin_key ?? ""), adminKey)) {
-        const count = (attempt?.count ?? 0) + 1;
+        const base = attempt && attempt.lockedUntil > 0 && attempt.lockedUntil <= Date.now() ? 0 : (attempt?.count ?? 0);
+        const count = base + 1;
         loginAttempts.set(ip, { count, lockedUntil: count >= 5 ? Date.now() + 15 * 60_000 : 0 });
         store.addEvent("auth.login_failed", `admin login failed from ${ip}`);
         return json(res, 401, { error: "admin key salah" });
@@ -131,7 +140,6 @@ const server = createServer(async (req, res) => {
         const accounts = store.listAccounts();
         const invoices = store.listInvoices(50);
         const dayStart = Math.floor((Date.now() + 7 * 3600_000) / 86400_000) * 86400_000 - 7 * 3600_000;
-        const paidToday = invoices.filter((i) => i.status === "paid" && (i.paidAt ?? 0) >= dayStart);
         const revenue = (since: number) => {
           const rows = store.revenueSince(since);
           const byProvider: Record<string, { txCount: number; amount: number }> = {
@@ -144,6 +152,7 @@ const server = createServer(async (req, res) => {
             byProvider,
           };
         };
+        const todayRevenue = revenue(dayStart);
         return json(res, 200, {
           accounts: accounts.map(accountView), invoices,
           events: store.listEvents(50),
@@ -151,8 +160,8 @@ const server = createServer(async (req, res) => {
             accounts: accounts.length,
             healthyAccounts: accounts.filter((a) => a.health === "healthy").length,
             pending: store.pendingInvoices().length,
-            paidToday: paidToday.length,
-            paidAmountToday: paidToday.reduce((sum, i) => sum + i.totalAmount, 0),
+            paidToday: todayRevenue.txCount,
+            paidAmountToday: todayRevenue.total,
             revenue: {
               today: revenue(dayStart),
               last7Days: revenue(dayStart - 6 * 86400_000),
@@ -163,10 +172,21 @@ const server = createServer(async (req, res) => {
       }
       if (path === "/admin/api/accounts" && req.method === "POST") {
         const b = await readBody(req);
+        let session = b.session ? String(b.session) : undefined;
+        // Bind ShopeePay sessions to one store so payments to other
+        // stores on the same token cannot settle this account's invoices.
+        if (b.provider === "shopeepay" && session && !session.trim().startsWith("{")) {
+          const stores = await shopeeAdapter.listStores(session);
+          const wanted = b.store_id ? String(b.store_id) : stores.length === 1 ? stores[0].id : "";
+          if (!wanted) {
+            throw new Error(`token has ${stores.length} stores (${stores.map((x) => x.id).join(", ")}), pass store_id`);
+          }
+          session = JSON.stringify({ token: session.trim(), storeId: wanted });
+        }
         const account = gateway.addAccount({
           provider: b.provider as "shopeepay" | "gopay",
           label: String(b.label ?? ""), staticQris: String(b.static_qris ?? ""),
-          session: b.session ? String(b.session) : undefined,
+          session,
         });
         return json(res, 201, { account: accountView(account) });
       }
@@ -264,6 +284,7 @@ const server = createServer(async (req, res) => {
     if (invoiceMatch) {
       const [, id, action] = invoiceMatch;
       if (action === "/simulate-paid") {
+        if (!simulateEnabled) return json(res, 403, { error: "simulate-paid disabled (ENABLE_SIMULATE_PAID)" });
         if (!authorized(req, adminKey)) return json(res, 401, { error: "unauthorized" });
         return json(res, 200, { invoice: gateway.simulatePaid(id) });
       }
@@ -284,7 +305,8 @@ const server = createServer(async (req, res) => {
 });
 
 const port = Number(process.env.PORT ?? 8787);
-server.listen(port, () => console.log(`qris-gateway listening on :${port}`));
+const host = process.env.HOST ?? "127.0.0.1";
+server.listen(port, host, () => console.log(`qris-gateway listening on ${host}:${port}`));
 
 const pollMs = Number(process.env.POLL_INTERVAL_MS ?? 10_000);
 const logRetentionMs = Number(process.env.LOG_RETENTION_DAYS ?? 30) * 86400_000;
