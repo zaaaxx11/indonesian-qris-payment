@@ -6,7 +6,7 @@ import type { MerchantAccount } from "../src/types.ts";
 
 const account: MerchantAccount = {
   id: "acc_1", provider: "shopeepay", label: "A", merchantName: "Toko Contoh",
-  nmid: null, staticQris: "", weight: 1, dailyTxCap: null, dailyAmountCap: null,
+  nmid: null, staticQris: "", weight: 1,
   health: "healthy", cooldownUntil: null, createdAt: 0,
 };
 

@@ -29,7 +29,7 @@ for (const m of merchants) {
 
 const account: MerchantAccount = {
   id: "check", provider: "gopay", label: "check", merchantName: "",
-  nmid: null, staticQris: "", weight: 1, dailyTxCap: null, dailyAmountCap: null,
+  nmid: null, staticQris: "", weight: 1,
   health: "healthy", cooldownUntil: null, createdAt: 0,
 };
 const txs = await adapter.listRecentTransactions(

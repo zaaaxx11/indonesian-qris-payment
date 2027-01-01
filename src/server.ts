@@ -203,8 +203,6 @@ const server = createServer(async (req, res) => {
         label: String(b.label ?? ""), staticQris: String(b.static_qris ?? ""),
         session: b.session ? String(b.session) : undefined,
         weight: b.weight ? Number(b.weight) : undefined,
-        dailyTxCap: b.daily_tx_cap ? Number(b.daily_tx_cap) : undefined,
-        dailyAmountCap: b.daily_amount_cap ? Number(b.daily_amount_cap) : undefined,
       });
       return json(res, 201, { account });
     }

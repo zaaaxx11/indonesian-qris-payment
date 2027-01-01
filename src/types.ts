@@ -10,8 +10,6 @@ export interface MerchantAccount {
   nmid: string | null;
   staticQris: string;
   weight: number;
-  dailyTxCap: number | null;
-  dailyAmountCap: number | null;
   health: AccountHealth;
   cooldownUntil: number | null;
   createdAt: number;

@@ -11,7 +11,6 @@ export class Store {
         id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL,
         merchant_name TEXT NOT NULL, nmid TEXT, static_qris TEXT NOT NULL,
         session_enc TEXT, weight INTEGER NOT NULL DEFAULT 1,
-        daily_tx_cap INTEGER, daily_amount_cap INTEGER,
         health TEXT NOT NULL DEFAULT 'healthy', cooldown_until INTEGER,
         created_at INTEGER NOT NULL
       );
@@ -47,10 +46,10 @@ export class Store {
   addAccount(a: MerchantAccount, sessionEnc: string | null): void {
     this.db.prepare(`INSERT INTO accounts
       (id, provider, label, merchant_name, nmid, static_qris, session_enc, weight,
-       daily_tx_cap, daily_amount_cap, health, cooldown_until, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+       health, cooldown_until, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(a.id, a.provider, a.label, a.merchantName, a.nmid, a.staticQris, sessionEnc,
-        a.weight, a.dailyTxCap, a.dailyAmountCap, a.health, a.cooldownUntil, a.createdAt);
+        a.weight, a.health, a.cooldownUntil, a.createdAt);
   }
 
   listAccounts(provider?: ProviderName): MerchantAccount[] {
@@ -76,15 +75,6 @@ export class Store {
 
   setSessionEnc(id: string, sessionEnc: string): void {
     this.db.prepare("UPDATE accounts SET session_enc = ? WHERE id = ?").run(sessionEnc, id);
-  }
-
-  // Today's paid volume per account, for daily caps. Day boundary is WIB (UTC+7).
-  todayUsage(accountId: string, now: number): { txCount: number; amount: number } {
-    const dayStart = Math.floor((now + 7 * 3600_000) / 86400_000) * 86400_000 - 7 * 3600_000;
-    const row = this.db.prepare(
-      "SELECT COUNT(*) AS c, COALESCE(SUM(total_amount), 0) AS s FROM invoices WHERE account_id = ? AND status = 'paid' AND paid_at >= ?",
-    ).get(accountId, dayStart) as { c: number; s: number };
-    return { txCount: Number(row.c), amount: Number(row.s) };
   }
 
   addInvoice(inv: Invoice): void {
@@ -202,8 +192,6 @@ function rowToAccount(r: Record<string, unknown>): MerchantAccount {
     id: String(r.id), provider: r.provider as ProviderName, label: String(r.label),
     merchantName: String(r.merchant_name), nmid: (r.nmid as string) ?? null,
     staticQris: String(r.static_qris), weight: Number(r.weight),
-    dailyTxCap: r.daily_tx_cap === null ? null : Number(r.daily_tx_cap),
-    dailyAmountCap: r.daily_amount_cap === null ? null : Number(r.daily_amount_cap),
     health: r.health as MerchantAccount["health"],
     cooldownUntil: r.cooldown_until === null ? null : Number(r.cooldown_until),
     createdAt: Number(r.created_at),

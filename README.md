@@ -48,7 +48,7 @@ wallet, detected from the feed, invoice marked paid.
 | Providers | ShopeePay Merchant and GoPay / GoBiz, one invoice API |
 | Dynamic QRIS | EMVCo engine: TLV parser, CRC16, static-to-dynamic conversion |
 | Matching | Unique code `+100` to `+200` (configurable), collision-checked per account |
-| Accounts | One account is enough. More accounts optionally enable weighted round robin with daily caps, cooldown, and circuit breakers |
+| Accounts | One account is enough. More accounts optionally enable weighted round robin with cooldown and circuit breakers, no daily caps |
 | Invoices | Idempotency keys, expiry, cancel, manual approval, simulation mode |
 | Webhooks | HMAC-SHA256 signed, stable delivery IDs, persisted retry queue |
 | Sessions | AES-256-GCM encrypted at rest, GoPay refresh-token rotation handled |
@@ -217,8 +217,9 @@ limited) are stored in an event log and autopruned after
 `LOG_RETENTION_DAYS` (default 30); invoices are never pruned.
 Provider limits are recognized from signals, not guessed: HTTP 429
 puts the account into cooldown, an expired session marks it
-unhealthy, and your own daily caps stop round robin before the
-provider has to.
+unhealthy. There are deliberately no daily caps: accounts run until
+the provider pushes back, then cooldown takes them out of rotation
+until it expires.
 
 Four themes ship for everyone, switchable in the top bar and
 remembered per browser: **Studio** (light, shadcn-style), **Kaku
@@ -269,7 +270,7 @@ no frontend build, no extra dependencies, no external assets.
 src/
   emv.ts            EMVCo / QRIS payload engine
   gateway.ts        invoice service, matcher, webhook queue
-  pool.ts           weighted round robin with caps and cooldown
+  pool.ts           weighted round robin with cooldown
   store.ts          SQLite persistence
   crypto.ts         AES-256-GCM sessions, HMAC webhooks
   server.ts         HTTP API, admin routes, polling loop

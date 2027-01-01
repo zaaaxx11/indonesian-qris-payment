@@ -15,7 +15,7 @@ for (const s of stores) console.log(`- ${s.id} ${s.name}`);
 
 const account: MerchantAccount = {
   id: "check", provider: "shopeepay", label: "check", merchantName: "",
-  nmid: null, staticQris: "", weight: 1, dailyTxCap: null, dailyAmountCap: null,
+  nmid: null, staticQris: "", weight: 1,
   health: "healthy", cooldownUntil: null, createdAt: 0,
 };
 const since = Date.now() - 7 * 24 * 3600_000;

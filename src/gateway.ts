@@ -43,7 +43,7 @@ export class Gateway {
 
   addAccount(input: {
     provider: ProviderName; label: string; staticQris: string;
-    session?: string; weight?: number; dailyTxCap?: number; dailyAmountCap?: number;
+    session?: string; weight?: number;
   }): MerchantAccount {
     const info = inspectQris(input.staticQris);
     if (info.dynamic) throw new Error("staticQris must be a static payload (tag 01 = 11)");
@@ -51,7 +51,6 @@ export class Gateway {
       id: newId("acc"), provider: input.provider, label: input.label,
       merchantName: info.merchantName ?? input.label, nmid: info.nmid,
       staticQris: input.staticQris, weight: input.weight ?? 1,
-      dailyTxCap: input.dailyTxCap ?? null, dailyAmountCap: input.dailyAmountCap ?? null,
       health: "healthy", cooldownUntil: null, createdAt: this.opts.now(),
     };
     const sessionEnc = input.session
