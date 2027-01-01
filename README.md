@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/hero.webp" alt="Indonesian QRIS Payment" width="100%">
+<img src="assets/hero-rigid.webp" alt="Indonesian QRIS Payment" width="100%">
 
 # Indonesian QRIS Payment
 
