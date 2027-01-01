@@ -23,6 +23,7 @@ export class Gateway {
   private secretBox: SecretBox | null;
   private opts: Required<Omit<GatewayOptions, "webhookSecret">> & { webhookSecret: string };
   private pollInFlight = new Set<string>();
+  private rateLimitStreak = new Map<string, number>();
 
   constructor(store: Store, secretBox: SecretBox | null, opts: GatewayOptions = {}) {
     this.store = store;
@@ -72,6 +73,22 @@ export class Gateway {
   setAccountHealth(accountId: string, health: MerchantAccount["health"]): void {
     if (!this.store.getAccount(accountId)) throw new Error("account not found");
     this.store.setAccountHealth(accountId, health);
+  }
+
+  // Manual cooldown from the dashboard, and clearing it early.
+  cooldownAccount(accountId: string, minutes: number): void {
+    const account = this.store.getAccount(accountId);
+    if (!account) throw new Error("account not found");
+    if (minutes <= 0) {
+      this.store.setAccountHealth(accountId, "healthy");
+      this.rateLimitStreak.delete(accountId);
+      this.store.addEvent("cooldown.cleared", `${account.provider} cooldown cleared manually`,
+        { provider: account.provider, accountId, now: this.opts.now() });
+      return;
+    }
+    this.store.setAccountHealth(accountId, "cooldown", this.opts.now() + minutes * 60_000);
+    this.store.addEvent("cooldown.manual", `${account.provider} manual cooldown ${minutes}m`,
+      { provider: account.provider, accountId, now: this.opts.now() });
   }
 
   hasSession(accountId: string): boolean {
@@ -168,6 +185,7 @@ export class Gateway {
         const pending = this.store.pendingInvoices(accountId);
         const since = Math.min(...pending.map((i) => i.createdAt)) - 5 * 60_000;
         const txs = await adapter.listRecentTransactions(account, this.secretBox.decrypt(sessionEnc), since);
+        this.rateLimitStreak.delete(accountId);
         for (const tx of txs) {
           if (tx.status !== "completed") continue;
           const invoice = pending.find(
@@ -190,8 +208,13 @@ export class Gateway {
             { provider: account.provider, accountId, now });
           errors.push({ accountId, error: "session expired, re-login required" });
         } else if (err instanceof ProviderRateLimitError) {
-          this.store.setAccountHealth(accountId, "cooldown", now + err.retryAfterMs);
-          this.store.addEvent("limit.rate_limited", `${account.provider} rate limited, cooldown ${Math.round(err.retryAfterMs / 1000)}s`,
+          // Cooldown escalation: 5 minutes, doubling per consecutive
+          // rate limit, capped at 60. No daily caps anywhere.
+          const streak = (this.rateLimitStreak.get(accountId) ?? 0) + 1;
+          this.rateLimitStreak.set(accountId, streak);
+          const cooldownMs = Math.min(5 * 60_000 * 2 ** (streak - 1), 60 * 60_000);
+          this.store.setAccountHealth(accountId, "cooldown", now + cooldownMs);
+          this.store.addEvent("limit.rate_limited", `${account.provider} rate limited, cooldown ${Math.round(cooldownMs / 60_000)}m (streak ${streak})`,
             { provider: account.provider, accountId, now });
           errors.push({ accountId, error: "provider rate limited, cooling down" });
         } else {

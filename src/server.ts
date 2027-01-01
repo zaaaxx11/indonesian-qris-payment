@@ -152,6 +152,12 @@ const server = createServer(async (req, res) => {
         gateway.setAccountHealth(healthMatch[1], health);
         return json(res, 200, { ok: true });
       }
+      const cooldownMatch = path.match(/^\/admin\/api\/accounts\/([^/]+)\/cooldown$/);
+      if (cooldownMatch && req.method === "POST") {
+        const b = await readBody(req);
+        gateway.cooldownAccount(cooldownMatch[1], Number(b.minutes ?? 5));
+        return json(res, 200, { ok: true });
+      }
       if (path === "/admin/api/gopay/otp" && req.method === "POST") {
         const b = await readBody(req);
         const result = await gopayAdapter.requestOtp(String(b.phone ?? ""));

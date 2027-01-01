@@ -94,6 +94,14 @@ button.ghost{background:transparent;color:var(--text);border-color:var(--border)
     <div id="msg" class="msg hidden"></div>
 
     <section class="panel" style="margin-bottom:12px">
+      <h2>Pilih provider</h2>
+      <div class="row" id="providerButtons">
+        <button class="ghost on" data-provider="" style="flex:1;padding:14px;font-size:15px">Semua</button>
+        <button data-provider="shopeepay" style="flex:1;padding:14px;font-size:15px;background:var(--orange);border-color:var(--orange);color:#fff">ShopeePay</button>
+        <button data-provider="gopay" style="flex:1;padding:14px;font-size:15px;background:#00aed6;border-color:#00aed6;color:#fff">GoPay</button>
+      </div>
+    </section>
+    <section class="panel" style="margin-bottom:12px">
       <div class="top"><h2>Summary revenue</h2>
         <div class="row">
           <div class="themes" id="periodButtons">
@@ -101,11 +109,7 @@ button.ghost{background:transparent;color:var(--text);border-color:var(--border)
             <button class="ghost" data-period="last7Days">7 hari</button>
             <button class="ghost" data-period="last30Days">30 hari</button>
           </div>
-          <div class="themes" id="providerButtons">
-            <button class="ghost on" data-provider="">Semua</button>
-            <button class="ghost" data-provider="shopeepay">ShopeePay</button>
-            <button class="ghost" data-provider="gopay">GoPay</button>
-          </div>
+
         </div>
       </div>
       <div id="revenueBox" class="cards" style="margin:12px 0 0"></div>
@@ -234,8 +238,10 @@ async function load() {
         data.accounts.map(a => "<tr><td><span class='badge'>" + esc(a.provider) + "</span></td><td>" + esc(a.merchantName) +
           "<div class='sub'>" + esc(a.label) + "</div></td><td class='mono'>" + esc(a.nmid || "-") +
           "</td><td class='" + esc(a.health) + "'>" + esc(a.health) + "</td><td>" + (a.hasSession ? "terhubung" : "belum") +
-          "</td><td><button class='ghost' data-toggle='" + esc(a.id) + "' data-health='" + esc(a.health) + "'>" +
-          (a.health === "disabled" ? "Aktifkan" : "Nonaktifkan") + "</button></td></tr>").join("") + "</table>"
+          "</td><td><div class='row'><button class='ghost' data-cooldown='" + esc(a.id) + "' data-health='" + esc(a.health) + "'>" +
+          (a.health === "cooldown" ? "Akhiri cooldown" : "Cooldown 5 menit") + "</button>" +
+          "<button class='ghost' data-toggle='" + esc(a.id) + "' data-health='" + esc(a.health) + "'>" +
+          (a.health === "disabled" ? "Aktifkan" : "Nonaktifkan") + "</button></div></td></tr>").join("") + "</table>"
       : "<p class='sub'>Belum ada akun merchant. Hubungkan ShopeePay atau GoPay di bawah.</p>";
     const visibleInvoices = data.invoices.filter(i => !selectedProvider || i.provider === selectedProvider);
     document.getElementById("invoiceTable").innerHTML = visibleInvoices.length
@@ -254,6 +260,10 @@ async function load() {
     document.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => {
       if (!confirm("Approve manual invoice ini? Pastikan mutasi sudah kamu cek sendiri.")) return;
       await api("/admin/api/invoices/" + b.dataset.approve + "/approve", { method: "POST", body: "{}" }); load();
+    });
+    document.querySelectorAll("[data-cooldown]").forEach(b => b.onclick = async () => {
+      await api("/admin/api/accounts/" + b.dataset.cooldown + "/cooldown", { method: "POST",
+        body: JSON.stringify({ minutes: b.dataset.health === "cooldown" ? 0 : 5 }) }); load();
     });
     document.querySelectorAll("[data-toggle]").forEach(b => b.onclick = async () => {
       await api("/admin/api/accounts/" + b.dataset.toggle + "/health", { method: "POST",
