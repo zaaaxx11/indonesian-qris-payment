@@ -155,7 +155,7 @@ export class Gateway {
       paidAt: null,
     };
     this.store.addInvoice(invoice);
-    this.store.addEvent("invoice.created", `invoice ${invoice.id} total ${total} via ${account.provider}`,
+    this.store.addEvent("payment.waiting", `menunggu pembayaran: invoice ${invoice.id} total Rp${total} (dasar Rp${input.amount} + kode unik ${uniqueCode}) via ${account.provider}, kedaluwarsa ${new Date(invoice.expiresAt).toISOString()}`,
       { provider: account.provider, accountId: account.id, now });
     return invoice;
   }
@@ -167,6 +167,8 @@ export class Gateway {
       const updated = this.store.transaction(() => {
         if (!this.store.transitionInvoice(id, "cancelled")) return null;
         const u = { ...inv, status: "cancelled" as const };
+        this.store.addEvent("payment.cancelled", `pembayaran dibatalkan: invoice ${id} total Rp${inv.totalAmount}`,
+          { provider: inv.provider, accountId: inv.accountId });
         this.queueWebhook(u, "invoice.cancelled");
         return u;
       });
@@ -184,7 +186,7 @@ export class Gateway {
     const updated = this.store.transaction(() => {
       if (!this.store.transitionInvoice(id, "paid", { matchedTxId: `manual:${note}`, paidAt: now })) return null;
       const u = { ...inv, status: "paid" as const, paidAt: now, matchedTxId: `manual:${note}` };
-      this.store.addEvent("payment.manual", `invoice ${id} approved manually (${note})`,
+      this.store.addEvent("payment.success", `pembayaran sukses (approve manual ${note}): invoice ${id} total Rp${inv.totalAmount}`,
         { provider: inv.provider, accountId: inv.accountId, now });
       this.queueWebhook(u, "payment.paid");
       return u;
@@ -200,7 +202,11 @@ export class Gateway {
 
   sweepExpired(): Invoice[] {
     const expired = this.store.expireDue(this.opts.now());
-    for (const inv of expired) this.queueWebhook(inv, "invoice.expired");
+    for (const inv of expired) {
+      this.store.addEvent("payment.failed", `pembayaran gagal/kedaluwarsa: invoice ${inv.id} total Rp${inv.totalAmount} tidak dibayar sampai batas waktu`,
+        { provider: inv.provider, accountId: inv.accountId });
+      this.queueWebhook(inv, "invoice.expired");
+    }
     return expired;
   }
 
@@ -243,7 +249,7 @@ export class Gateway {
               throw new Error("transition lost after claim, rolling back");
             }
             const u = { ...invoice, status: "paid" as const, paidAt: now, matchedTxId: tx.id };
-            this.store.addEvent("payment.matched", `invoice ${invoice.id} paid ${invoice.totalAmount} tx ${tx.id}`,
+            this.store.addEvent("payment.success", `pembayaran sukses: invoice ${invoice.id} lunas Rp${invoice.totalAmount} tx ${tx.id}`,
               { provider: account.provider, accountId, now });
             this.queueWebhook(u, "payment.paid");
             return u;
@@ -270,7 +276,10 @@ export class Gateway {
             { provider: account.provider, accountId, now });
           errors.push({ accountId, error: "provider rate limited, cooling down" });
         } else {
-          errors.push({ accountId, error: err instanceof Error ? err.message : String(err) });
+          const message = err instanceof Error ? err.message : String(err);
+          this.store.addEvent("payment.poll_error", `cek pembayaran gagal: ${account.provider} ${message}`,
+            { provider: account.provider, accountId, now });
+          errors.push({ accountId, error: message });
         }
       } finally {
         const refreshed = adapter.consumeRefreshedSession?.(accountId);
@@ -332,11 +341,14 @@ export class Gateway {
         });
         if (res.ok) {
           this.store.updateDelivery(String(d.id), { attempts, status: "delivered", nextAttemptAt: now, lastError: null });
+          this.store.addEvent("webhook.delivered", `webhook ${d.event} terkirim untuk invoice ${d.invoice_id} (percobaan ${attempts})`);
         } else {
           throw new Error(`HTTP ${res.status}`);
         }
       } catch (err) {
         const exhausted = attempts >= WEBHOOK_RETRY_DELAYS_MS.length;
+        this.store.addEvent(exhausted ? "webhook.dead" : "webhook.failed",
+          `webhook ${d.event} gagal untuk invoice ${d.invoice_id} (percobaan ${attempts}${exhausted ? ", menyerah" : ", akan dicoba lagi"}): ${err instanceof Error ? err.message : String(err)}`);
         this.store.updateDelivery(String(d.id), {
           attempts, status: exhausted ? "dead" : "pending",
           nextAttemptAt: now + (WEBHOOK_RETRY_DELAYS_MS[attempts] ?? 43_200_000),

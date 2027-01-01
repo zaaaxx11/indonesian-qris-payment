@@ -432,9 +432,23 @@ function renderRevenue() {
     (anyPaid ? "" : '<p class="sub">Belum ada pembayaran lunas pada periode ini, grafik masih kosong.</p>');
 }
 function logLevel(kind) {
-  if (/login_failed|session_expired|error|dead/.test(kind)) return "error";
-  if (/rate_limited|cooldown|expired/.test(kind)) return "peringatan";
+  if (/login_failed|session_expired|error|dead|failed/.test(kind)) return "error";
+  if (/rate_limited|cooldown|expired|cancelled/.test(kind)) return "peringatan";
   return "info";
+}
+function logStatus(kind) {
+  const map = {
+    "payment.waiting": "Waiting", "invoice.created": "Waiting",
+    "payment.success": "Success", "payment.matched": "Success", "payment.manual": "Success",
+    "payment.failed": "Failed", "payment.cancelled": "Cancelled",
+    "payment.poll_error": "Poll error", "payment.create_failed": "Create failed",
+    "webhook.delivered": "Webhook OK", "webhook.failed": "Webhook retry", "webhook.dead": "Webhook failed",
+    "account.connected": "Connected",
+    "limit.rate_limited": "Cooldown", "limit.session_expired": "Session expired",
+    "cooldown.manual": "Cooldown", "cooldown.cleared": "Cooldown cleared",
+    "auth.login_failed": "Login failed",
+  };
+  return map[kind] || "Info";
 }
 function renderAll() {
   if (!lastData) return;

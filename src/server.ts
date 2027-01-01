@@ -379,13 +379,19 @@ const server = createServer(async (req, res) => {
         return json(res, 400, { error: "Idempotency-Key header required" });
       }
       const b = await readBody(req);
-      const invoice = gateway.createInvoice({
-        amount: Number(b.amount), reference: String(b.reference ?? ""),
-        idempotencyKey, expiresInSeconds: b.expires_in ? Number(b.expires_in) : undefined,
-        callbackUrl: b.callback_url ? String(b.callback_url) : undefined,
-        provider: b.provider as "shopeepay" | "gopay" | undefined,
-      });
-      return json(res, 201, { invoice });
+      try {
+        const invoice = gateway.createInvoice({
+          amount: Number(b.amount), reference: String(b.reference ?? ""),
+          idempotencyKey, expiresInSeconds: b.expires_in ? Number(b.expires_in) : undefined,
+          callbackUrl: b.callback_url ? String(b.callback_url) : undefined,
+          provider: b.provider as "shopeepay" | "gopay" | undefined,
+        });
+        return json(res, 201, { invoice });
+      } catch (err) {
+        store.addEvent("payment.create_failed",
+          `buat invoice gagal: reference ${String(b.reference ?? "-")} amount ${String(b.amount ?? "-")}: ${err instanceof Error ? err.message : String(err)}`);
+        throw err;
+      }
     }
 
     const invoiceMatch = path.match(/^\/v1\/invoices\/([^/]+)(\/cancel|\/simulate-paid)?$/);
