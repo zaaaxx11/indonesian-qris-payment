@@ -270,7 +270,9 @@ table{display:block;overflow-x:auto}
           <div id="connect-shopee">
             <form id="shopeeForm" style="margin-top:12px">
               <label>Token merchant B:<textarea name="session" rows="2" required autocomplete="off" placeholder="B:..."></textarea></label>
-              <label>Payload QRIS statis<textarea name="static_qris" rows="3" required></textarea></label>
+              <p class="sub">Dari portal partner.shopee.co.id: login, buka DevTools (F12), tab Network, klik request get-store-list atau get-transaction-list, salin nilai token berawalan B: dari body request. Token hanya untuk membaca transaksi, tersimpan terenkripsi, tidak pernah ditampilkan lagi.</p>
+              <label>Payload QRIS statis<textarea name="static_qris" rows="3" required placeholder="0002010102112661...6304XXXX"></textarea></label>
+              <p class="sub">Isi teks di dalam gambar QRIS merchant ShopeePay kamu, bukan gambarnya. Cara dapat: unduh QRIS dari aplikasi ShopeePay Merchant atau portal partner, lalu decode gambarnya dengan aplikasi pemindai QR yang menampilkan isi teks, salin teks panjang berawalan 000201 dan berakhiran 6304 plus 4 karakter CRC. Payload ini publik, sama seperti yang dipindai pembeli, bukan rahasia. Gateway mengubahnya jadi QR dinamis per invoice.</p>
               <label>Label (opsional)<input name="label" placeholder="ShopeePay utama"></label>
               <button type="submit" style="background:var(--orange);border-color:var(--edge);width:100%">Simpan akun ShopeePay</button>
             </form>
@@ -284,7 +286,7 @@ table{display:block;overflow-x:auto}
               <label>Input OTP<input name="otp" inputmode="numeric" autocomplete="one-time-code" required></label>
               <button type="submit" style="background:var(--blue);border-color:var(--edge);width:100%">Verifikasi dan simpan akun GoPay</button>
             </form>
-            <p class="sub">QRIS statis diambil otomatis dari merchant GoBiz setelah OTP benar. Sesi tersimpan terenkripsi dan tidak pernah ditampilkan lagi.</p>
+            <p class="sub">GoPay tidak perlu payload manual: QRIS statis diambil otomatis dari merchant GoBiz setelah OTP benar, jadi kolom payload hanya ada di tab ShopeePay. Sesi tersimpan terenkripsi dan tidak pernah ditampilkan lagi.</p>
           </div>
         </section>
 
