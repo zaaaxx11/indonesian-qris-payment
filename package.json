@@ -1,0 +1,14 @@
+{
+  "description": "Self-hosted dynamic QRIS payment gateway for ShopeePay and GoPay (Gojek) merchants in Indonesia (unofficial)",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "name": "indonesian-qris-payment",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test test/*.test.ts"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

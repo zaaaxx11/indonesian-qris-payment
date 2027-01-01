@@ -1,0 +1,234 @@
+import { randomInt } from "node:crypto";
+import { inspectQris, toDynamic } from "./emv.ts";
+import { newId, signWebhook, SecretBox } from "./crypto.ts";
+import { AccountPool } from "./pool.ts";
+import { Store } from "./store.ts";
+import { SessionExpiredError, ProviderRateLimitError, type ProviderAdapter } from "./providers/types.ts";
+import type { CreateInvoiceInput, Invoice, MerchantAccount, ProviderName } from "./types.ts";
+
+export interface GatewayOptions {
+  uniqueCodeMin?: number; // default 100
+  uniqueCodeMax?: number; // default 200
+  defaultExpirySeconds?: number; // default 1800
+  webhookSecret?: string;
+  now?: () => number;
+}
+
+const WEBHOOK_RETRY_DELAYS_MS = [0, 5_000, 30_000, 120_000, 600_000, 1_800_000, 3_600_000, 10_800_000, 21_600_000, 43_200_000];
+
+export class Gateway {
+  readonly store: Store;
+  private pool: AccountPool;
+  private adapters = new Map<ProviderName, ProviderAdapter>();
+  private secretBox: SecretBox | null;
+  private opts: Required<Omit<GatewayOptions, "webhookSecret">> & { webhookSecret: string };
+  private pollInFlight = new Set<string>();
+
+  constructor(store: Store, secretBox: SecretBox | null, opts: GatewayOptions = {}) {
+    this.store = store;
+    this.secretBox = secretBox;
+    this.pool = new AccountPool(store);
+    this.opts = {
+      uniqueCodeMin: opts.uniqueCodeMin ?? 100,
+      uniqueCodeMax: opts.uniqueCodeMax ?? 200,
+      defaultExpirySeconds: opts.defaultExpirySeconds ?? 1800,
+      webhookSecret: opts.webhookSecret ?? "",
+      now: opts.now ?? (() => Date.now()),
+    };
+  }
+
+  registerAdapter(adapter: ProviderAdapter): void {
+    this.adapters.set(adapter.name, adapter);
+  }
+
+  addAccount(input: {
+    provider: ProviderName; label: string; staticQris: string;
+    session?: string; weight?: number; dailyTxCap?: number; dailyAmountCap?: number;
+  }): MerchantAccount {
+    const info = inspectQris(input.staticQris);
+    if (info.dynamic) throw new Error("staticQris must be a static payload (tag 01 = 11)");
+    const account: MerchantAccount = {
+      id: newId("acc"), provider: input.provider, label: input.label,
+      merchantName: info.merchantName ?? input.label, nmid: info.nmid,
+      staticQris: input.staticQris, weight: input.weight ?? 1,
+      dailyTxCap: input.dailyTxCap ?? null, dailyAmountCap: input.dailyAmountCap ?? null,
+      health: "healthy", cooldownUntil: null, createdAt: this.opts.now(),
+    };
+    const sessionEnc = input.session
+      ? (this.secretBox ? this.secretBox.encrypt(input.session) : (() => { throw new Error("secret box required to store sessions"); })())
+      : null;
+    this.store.addAccount(account, sessionEnc);
+    return account;
+  }
+
+  createInvoice(input: CreateInvoiceInput): Invoice {
+    const existing = this.store.getInvoiceByIdempotency(input.idempotencyKey);
+    if (existing) return existing;
+    if (!Number.isInteger(input.amount) || input.amount <= 0) throw new Error("amount must be positive integer rupiah");
+    const now = this.opts.now();
+    const account = this.pool.pick(now, input.provider);
+    const pendingTotals = new Set(this.store.pendingInvoices(account.id).map((i) => i.totalAmount));
+    let uniqueCode = 0;
+    let total = 0;
+    for (let attempt = 0; attempt < 200; attempt++) {
+      uniqueCode = randomInt(this.opts.uniqueCodeMin, this.opts.uniqueCodeMax + 1);
+      total = input.amount + uniqueCode;
+      if (!pendingTotals.has(total)) break;
+      if (attempt === 199) throw new Error("unique code space exhausted for this account and amount");
+    }
+    const invoice: Invoice = {
+      id: newId("inv"), reference: input.reference, accountId: account.id,
+      provider: account.provider, baseAmount: input.amount, uniqueCode,
+      totalAmount: total, status: "pending",
+      qrPayload: toDynamic(account.staticQris, total),
+      callbackUrl: input.callbackUrl ?? null, idempotencyKey: input.idempotencyKey,
+      matchedTxId: null, createdAt: now,
+      expiresAt: now + (input.expiresInSeconds ?? this.opts.defaultExpirySeconds) * 1000,
+      paidAt: null,
+    };
+    this.store.addInvoice(invoice);
+    return invoice;
+  }
+
+  cancelInvoice(id: string): Invoice {
+    const inv = this.store.getInvoice(id);
+    if (!inv) throw new Error("invoice not found");
+    if (inv.status === "pending" && this.store.transitionInvoice(id, "cancelled")) {
+      const updated = { ...inv, status: "cancelled" as const };
+      this.queueWebhook(updated, "invoice.cancelled");
+      return updated;
+    }
+    return inv;
+  }
+
+  // Manual approval after the operator verifies the mutation themselves.
+  approveManually(id: string, note: string): Invoice {
+    const inv = this.store.getInvoice(id);
+    if (!inv) throw new Error("invoice not found");
+    if (inv.status !== "pending") return inv;
+    const now = this.opts.now();
+    if (this.store.transitionInvoice(id, "paid", { matchedTxId: `manual:${note}`, paidAt: now })) {
+      const updated = { ...inv, status: "paid" as const, paidAt: now, matchedTxId: `manual:${note}` };
+      this.queueWebhook(updated, "payment.paid");
+      return updated;
+    }
+    return this.store.getInvoice(id) ?? inv;
+  }
+
+  // Sandbox helper: mark paid without a provider transaction.
+  simulatePaid(id: string): Invoice {
+    return this.approveManually(id, "simulated");
+  }
+
+  sweepExpired(): Invoice[] {
+    const expired = this.store.expireDue(this.opts.now());
+    for (const inv of expired) this.queueWebhook(inv, "invoice.expired");
+    return expired;
+  }
+
+  // One polling pass for every account that has pending invoices.
+  // Accounts with nothing pending cost the provider zero requests.
+  async pollOnce(): Promise<{ matched: Invoice[]; errors: { accountId: string; error: string }[] }> {
+    const now = this.opts.now();
+    this.sweepExpired();
+    const matched: Invoice[] = [];
+    const errors: { accountId: string; error: string }[] = [];
+    const accountIds = [...new Set(this.store.pendingInvoices().map((i) => i.accountId))];
+    for (const accountId of accountIds) {
+      if (this.pollInFlight.has(accountId)) continue;
+      const account = this.store.getAccount(accountId);
+      if (!account) continue;
+      const adapter = this.adapters.get(account.provider);
+      if (!adapter) { errors.push({ accountId, error: `no adapter for ${account.provider}` }); continue; }
+      const sessionEnc = this.store.getSessionEnc(accountId);
+      if (!sessionEnc || !this.secretBox) { errors.push({ accountId, error: "no merchant session linked" }); continue; }
+      this.pollInFlight.add(accountId);
+      try {
+        const pending = this.store.pendingInvoices(accountId);
+        const since = Math.min(...pending.map((i) => i.createdAt)) - 5 * 60_000;
+        const txs = await adapter.listRecentTransactions(account, this.secretBox.decrypt(sessionEnc), since);
+        for (const tx of txs) {
+          if (tx.status !== "completed") continue;
+          const invoice = pending.find(
+            (i) => i.status === "pending" && i.totalAmount === tx.amount && tx.occurredAt >= i.createdAt - 60_000 && tx.occurredAt <= i.expiresAt + 5 * 60_000,
+          );
+          if (!invoice) continue;
+          if (!this.store.claimTransaction(tx.id, accountId, invoice.id, now)) continue;
+          if (this.store.transitionInvoice(invoice.id, "paid", { matchedTxId: tx.id, paidAt: now })) {
+            const updated = { ...invoice, status: "paid" as const, paidAt: now, matchedTxId: tx.id };
+            matched.push(updated);
+            this.queueWebhook(updated, "payment.paid");
+          }
+        }
+      } catch (err) {
+        if (err instanceof SessionExpiredError) {
+          this.store.setAccountHealth(accountId, "unhealthy");
+          errors.push({ accountId, error: "session expired, re-login required" });
+        } else if (err instanceof ProviderRateLimitError) {
+          this.store.setAccountHealth(accountId, "cooldown", now + err.retryAfterMs);
+          errors.push({ accountId, error: "provider rate limited, cooling down" });
+        } else {
+          errors.push({ accountId, error: err instanceof Error ? err.message : String(err) });
+        }
+      } finally {
+        const refreshed = adapter.consumeRefreshedSession?.(accountId);
+        if (refreshed && this.secretBox) {
+          this.store.setSessionEnc(accountId, this.secretBox.encrypt(refreshed));
+        }
+        this.pollInFlight.delete(accountId);
+      }
+    }
+    return { matched, errors };
+  }
+
+  private queueWebhook(invoice: Invoice, event: string): void {
+    if (!invoice.callbackUrl) return;
+    const now = this.opts.now();
+    const payload = JSON.stringify({
+      id: newId("evt"), event, created_at: new Date(now).toISOString(),
+      data: {
+        invoice_id: invoice.id, reference: invoice.reference, provider: invoice.provider,
+        base_amount: invoice.baseAmount, unique_code: invoice.uniqueCode,
+        total_amount: invoice.totalAmount, status: invoice.status,
+        matched_tx_id: invoice.matchedTxId, paid_at: invoice.paidAt ? new Date(invoice.paidAt).toISOString() : null,
+      },
+    });
+    this.store.addDelivery({
+      id: newId("dlv"), invoiceId: invoice.id, event, url: invoice.callbackUrl,
+      payload, nextAttemptAt: now, createdAt: now,
+    });
+  }
+
+  async dispatchWebhooks(fetchFn: typeof fetch = fetch): Promise<void> {
+    const now = this.opts.now();
+    for (const d of this.store.dueDeliveries(now)) {
+      const attempts = Number(d.attempts) + 1;
+      const timestamp = Math.floor(now / 1000);
+      try {
+        const res = await fetchFn(String(d.url), {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-qris-event": String(d.event),
+            "x-qris-delivery": String(d.id),
+            "x-qris-timestamp": String(timestamp),
+            "x-qris-signature": signWebhook(this.opts.webhookSecret, String(d.payload), timestamp),
+          },
+          body: String(d.payload),
+        });
+        if (res.ok) {
+          this.store.updateDelivery(String(d.id), { attempts, status: "delivered", nextAttemptAt: now, lastError: null });
+        } else {
+          throw new Error(`HTTP ${res.status}`);
+        }
+      } catch (err) {
+        const exhausted = attempts >= WEBHOOK_RETRY_DELAYS_MS.length;
+        this.store.updateDelivery(String(d.id), {
+          attempts, status: exhausted ? "dead" : "pending",
+          nextAttemptAt: now + (WEBHOOK_RETRY_DELAYS_MS[attempts] ?? 43_200_000),
+          lastError: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+}
