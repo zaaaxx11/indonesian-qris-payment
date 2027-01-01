@@ -257,11 +257,14 @@ export class Gateway {
             { provider: account.provider, accountId, now });
           errors.push({ accountId, error: "session expired, re-login required" });
         } else if (err instanceof ProviderRateLimitError) {
-          // Cooldown escalation: 5 minutes, doubling per consecutive
-          // rate limit, capped at 60. No daily caps anywhere.
+          // Cooldown escalation: base minutes (default 5, dashboard
+          // setting), doubling per consecutive rate limit, capped at
+          // max minutes (default 60). No daily caps anywhere.
           const streak = (this.rateLimitStreak.get(accountId) ?? 0) + 1;
           this.rateLimitStreak.set(accountId, streak);
-          const cooldownMs = Math.min(5 * 60_000 * 2 ** (streak - 1), 60 * 60_000);
+          const baseMin = clampSetting(this.store.getSetting("cooldown_base_minutes"), 5);
+          const maxMin = Math.max(baseMin, clampSetting(this.store.getSetting("cooldown_max_minutes"), 60));
+          const cooldownMs = Math.min(baseMin * 60_000 * 2 ** (streak - 1), maxMin * 60_000);
           this.store.setAccountHealth(accountId, "cooldown", now + cooldownMs);
           this.store.addEvent("limit.rate_limited", `${account.provider} rate limited, cooldown ${Math.round(cooldownMs / 60_000)}m (streak ${streak})`,
             { provider: account.provider, accountId, now });
@@ -370,4 +373,10 @@ export function assertSafeCallbackUrl(raw: string): void {
       host.startsWith("fc") || host.startsWith("fd") || host.startsWith("::ffff:"))) {
     throw new Error("callback_url host not allowed");
   }
+}
+
+
+function clampSetting(raw: string | null, fallback: number): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 && n <= 1440 ? n : fallback;
 }

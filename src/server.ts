@@ -47,6 +47,20 @@ gateway.registerAdapter(gopayAdapter);
 const dashboardTheme: DashboardTheme = isDashboardTheme(process.env.DASHBOARD_THEME)
   ? process.env.DASHBOARD_THEME : "kaku";
 const adminSessions = new Map<string, number>(); // token -> expiry epoch ms
+
+// Dashboard settings persisted in the store; env only seeds retention.
+function readSettings() {
+  const num = (key: string, fallback: number) => {
+    const n = Number(store.getSetting(key));
+    return Number.isFinite(n) && n >= 1 && n <= 1440 ? n : fallback;
+  };
+  const cooldownBaseMinutes = num("cooldown_base_minutes", 5);
+  return {
+    cooldownBaseMinutes,
+    cooldownMaxMinutes: Math.max(cooldownBaseMinutes, num("cooldown_max_minutes", 60)),
+    logRetentionDays: num("log_retention_days", Number(process.env.LOG_RETENTION_DAYS ?? 30) || 30),
+  };
+}
 const loginAttempts = new Map<string, { count: number; lockedUntil: number }>();
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -158,13 +172,48 @@ const server = createServer(async (req, res) => {
           };
         };
         const todayRevenue = revenue(dayStart);
+        const nowMs = Date.now();
+        const perluCek = (i: (typeof invoices)[number]) =>
+          i.status === "pending" && nowMs > i.createdAt + (i.expiresAt - i.createdAt) / 2;
+        // Revenue chart buckets from real paid invoices: hourly (WIB)
+        // for today, daily for 7/30 days, split all/shopeepay/gopay.
+        const chartFor = (since: number, buckets: number, bucketMs: number) => {
+          const paid = store.paidSince(since);
+          const make = () => Array.from({ length: buckets }, (_, i) => ({
+            label: bucketMs === 3600_000
+              ? String(new Date(since + i * bucketMs + 7 * 3600_000).getUTCHours()).padStart(2, "0")
+              : new Date(since + i * bucketMs + 7 * 3600_000).toISOString().slice(5, 10),
+            amount: 0, txCount: 0,
+          }));
+          const out: Record<string, ReturnType<typeof make>> = {
+            all: make(), shopeepay: make(), gopay: make(),
+          };
+          for (const row of paid) {
+            const idx = Math.min(buckets - 1, Math.max(0, Math.floor((row.paidAt - since) / bucketMs)));
+            for (const key of ["all", row.provider]) {
+              if (!out[key]) continue;
+              out[key][idx].amount += row.totalAmount;
+              out[key][idx].txCount += 1;
+            }
+          }
+          return out;
+        };
         return json(res, 200, {
           accounts: accounts.map(accountView), invoices,
-          events: store.listEvents(50),
+          events: store.listEvents(100),
+          settings: readSettings(),
+          chart: {
+            today: chartFor(dayStart, 24, 3600_000),
+            last7Days: chartFor(dayStart - 6 * 86400_000, 7, 86400_000),
+            last30Days: chartFor(dayStart - 29 * 86400_000, 30, 86400_000),
+          },
           stats: {
             accounts: accounts.length,
             healthyAccounts: accounts.filter((a) => a.health === "healthy").length,
             pending: store.pendingInvoices().length,
+            perluCek: invoices.filter(perluCek).length,
+            events: store.countEvents(),
+            webhook: store.deliveryCounts(),
             paidToday: todayRevenue.txCount,
             paidAmountToday: todayRevenue.total,
             revenue: {
@@ -245,6 +294,45 @@ const server = createServer(async (req, res) => {
       if (approveMatch && req.method === "POST") {
         return json(res, 200, { invoice: gateway.approveManually(approveMatch[1], "dashboard") });
       }
+      if (path === "/admin/api/settings" && req.method === "GET") {
+        return json(res, 200, { settings: readSettings() });
+      }
+      if (path === "/admin/api/settings" && req.method === "POST") {
+        const b = await readBody(req);
+        const valid = (v: unknown) => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 1440;
+        if (b.cooldown_base_minutes !== undefined || b.cooldown_max_minutes !== undefined) {
+          const base = Number(b.cooldown_base_minutes ?? readSettings().cooldownBaseMinutes);
+          const max = Number(b.cooldown_max_minutes ?? readSettings().cooldownMaxMinutes);
+          if (!valid(base) || !valid(max) || max < base) {
+            return json(res, 400, { error: "cooldown harus 1-1440 menit dan maksimum >= awal" });
+          }
+          store.setSetting("cooldown_base_minutes", String(base));
+          store.setSetting("cooldown_max_minutes", String(max));
+          store.addEvent("settings.cooldown", `aturan cooldown diubah: awal ${base}m maksimum ${max}m`);
+        }
+        if (b.log_retention_days !== undefined) {
+          if (!valid(b.log_retention_days)) {
+            return json(res, 400, { error: "retensi log harus 1-1440 hari" });
+          }
+          store.setSetting("log_retention_days", String(Number(b.log_retention_days)));
+          store.addEvent("settings.retention", `retensi log diubah: ${Number(b.log_retention_days)} hari`);
+        }
+        return json(res, 200, { settings: readSettings() });
+      }
+      if (path === "/admin/api/logs/prune" && req.method === "POST") {
+        const b = await readBody(req);
+        if (b.log_retention_days !== undefined) {
+          const days = Number(b.log_retention_days);
+          if (!Number.isInteger(days) || days < 1 || days > 1440) {
+            return json(res, 400, { error: "retensi log harus 1-1440 hari" });
+          }
+          store.setSetting("log_retention_days", String(days));
+        }
+        const days = readSettings().logRetentionDays;
+        const pruned = store.prune(days * 86400_000, Date.now());
+        store.addEvent("logs.pruned", `prune manual: ${pruned.events} log, ${pruned.deliveries} webhook selesai dihapus (retensi ${days} hari)`);
+        return json(res, 200, { pruned, settings: readSettings(), events: store.countEvents() });
+      }
       if (path === "/admin/api/poll" && req.method === "POST") {
         const result = await gateway.pollOnce();
         return json(res, 200, { matched: result.matched.length, errors: result.errors.map((e) => e.error) });
@@ -315,13 +403,13 @@ const host = process.env.HOST ?? "127.0.0.1";
 server.listen(port, host, () => console.log(`qris-gateway listening on ${host}:${port}`));
 
 const pollMs = Number(process.env.POLL_INTERVAL_MS ?? 10_000);
-const logRetentionMs = Number(process.env.LOG_RETENTION_DAYS ?? 30) * 86400_000;
+// Retention is a persisted dashboard setting; env seeds the default.
 setInterval(async () => {
   try {
     if (store.pendingInvoices().length > 0) await gateway.pollOnce();
     else gateway.sweepExpired();
     await gateway.dispatchWebhooks();
-    store.prune(logRetentionMs, Date.now());
+    store.prune(readSettings().logRetentionDays * 86400_000, Date.now());
   } catch (err) {
     console.error("poll loop error", err);
   }

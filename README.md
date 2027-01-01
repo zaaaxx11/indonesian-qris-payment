@@ -214,7 +214,11 @@ ShopeePay by pasting the merchant token, connect GoPay with an OTP
 (the static QRIS is pulled from GoBiz automatically), and a test
 invoice form. Sessions are stored encrypted and never shown again.
 Revenue summary switches between today, 7 days, and 30 days, with
-ShopeePay and GoPay filter buttons. Operational events (invoice
+ShopeePay and GoPay filter buttons, average ticket, and a revenue
+chart from real paid invoices. Cooldown rules (base and maximum
+minutes, default 5 and 60) and log retention are editable in the
+dashboard and persisted in the gateway database; logs can also be
+pruned manually. Operational events (invoice
 created, payment matched, manual approval, session expired, rate
 limited) are stored in an event log and autopruned after
 `LOG_RETENTION_DAYS` (default 30); invoices are never pruned.
@@ -226,7 +230,8 @@ until it expires.
 
 Four themes ship for everyone, switchable in the top bar and
 remembered per browser: **Studio** (light, shadcn-style), **Kaku
-QRIS** (dark, sharp corners, orange and green blocks, the default),
+QRIS** (boxed, sharp corners, hard shadows, orange and green blocks,
+Day by default, the default theme),
 **Dark Ops** (monospace monitoring), and **Minimal** (top bar, no
 sidebar). Set the default for your deployment with `DASHBOARD_THEME`.
 The dashboard is server-rendered by the gateway process itself:

@@ -34,6 +34,9 @@ export class Store {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_events_created ON events (created_at);
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY, value TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS webhook_deliveries (
         id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL, event TEXT NOT NULL,
         url TEXT NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
@@ -194,6 +197,45 @@ export class Store {
        FROM invoices WHERE status = 'paid' AND paid_at >= ? GROUP BY provider`,
     ).all(since) as Record<string, unknown>[];
     return rows.map((r) => ({ provider: String(r.provider), txCount: Number(r.c), amount: Number(r.s) }));
+  }
+
+  getSetting(key: string): string | null {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(key, value);
+  }
+
+  countEvents(): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS c FROM events").get() as { c: number };
+    return Number(row.c);
+  }
+
+  deliveryCounts(): { pending: number; delivered: number; dead: number } {
+    const rows = this.db.prepare(
+      "SELECT status, COUNT(*) AS c FROM webhook_deliveries GROUP BY status",
+    ).all() as Record<string, unknown>[];
+    const out = { pending: 0, delivered: 0, dead: 0 };
+    for (const r of rows) {
+      if (r.status === "pending" || r.status === "delivered" || r.status === "dead") {
+        out[r.status] = Number(r.c);
+      }
+    }
+    return out;
+  }
+
+  // Paid invoices since a timestamp for the dashboard revenue chart.
+  paidSince(since: number): { provider: string; totalAmount: number; paidAt: number }[] {
+    const rows = this.db.prepare(
+      `SELECT provider, total_amount, paid_at FROM invoices
+       WHERE status = 'paid' AND paid_at >= ? ORDER BY paid_at`,
+    ).all(since) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      provider: String(r.provider), totalAmount: Number(r.total_amount), paidAt: Number(r.paid_at),
+    }));
   }
 
   updateDelivery(id: string, patch: { attempts: number; status: string; nextAttemptAt: number; lastError: string | null }): void {
