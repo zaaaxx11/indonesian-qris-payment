@@ -271,7 +271,9 @@ table{display:block;overflow-x:auto}
             <form id="shopeeForm" style="margin-top:12px">
               <label>Token merchant B:<textarea name="session" rows="2" required autocomplete="off" placeholder="B:..."></textarea></label>
               <p class="sub">Dari portal partner.shopee.co.id: login, buka DevTools (F12), tab Network, klik request get-store-list atau get-transaction-list, salin nilai token berawalan B: dari body request. Token hanya untuk membaca transaksi, tersimpan terenkripsi, tidak pernah ditampilkan lagi.</p>
-              <label>Payload QRIS statis<textarea name="static_qris" rows="3" required placeholder="0002010102112661...6304XXXX"></textarea></label>
+              <label>Payload QRIS statis<textarea name="static_qris" id="staticQris" rows="3" required placeholder="0002010102112661...6304XXXX"></textarea></label>
+              <label>Atau unggah gambar QRIS, payload di-decode otomatis di browser<input type="file" id="qrisImage" accept="image/*"></label>
+              <div id="qrisDecode" class="sub"></div>
               <p class="sub">Isi teks di dalam gambar QRIS merchant ShopeePay kamu, bukan gambarnya. Cara dapat: unduh QRIS dari aplikasi ShopeePay Merchant atau portal partner, lalu decode gambarnya dengan aplikasi pemindai QR yang menampilkan isi teks, salin teks panjang berawalan 000201 dan berakhiran 6304 plus 4 karakter CRC. Payload ini publik, sama seperti yang dipindai pembeli, bukan rahasia. Gateway mengubahnya jadi QR dinamis per invoice.</p>
               <label>Label (opsional)<input name="label" placeholder="ShopeePay utama"></label>
               <button type="submit" style="background:var(--orange);border-color:var(--edge);width:100%">Simpan akun ShopeePay</button>
@@ -332,6 +334,7 @@ table{display:block;overflow-x:auto}
   </main>
 </div>
 
+<script src="/admin/vendor/jsqr.js"></script>
 <script>
 const themes = ${JSON.stringify(DASHBOARD_THEMES)};
 const savedTheme = localStorage.getItem("qris-dashboard-theme");
@@ -578,6 +581,71 @@ document.getElementById("pruneForm").onsubmit = async e => {
     showMsg("Prune selesai: " + r.pruned.events + " log dan " + r.pruned.deliveries + " webhook selesai dihapus."); load();
   } catch (err) { showMsg(err.message); }
 };
+// QRIS payload decoder: EMVCo TLV parse + CRC16-CCITT check, fully local.
+function crc16(str) {
+  let crc = 0xffff;
+  for (let i = 0; i < str.length; i++) {
+    crc ^= str.charCodeAt(i) << 8;
+    for (let j = 0; j < 8; j++) crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+  }
+  return crc.toString(16).toUpperCase().padStart(4, "0");
+}
+function parseTlv(s) {
+  const out = {}; let i = 0;
+  while (i + 4 <= s.length) {
+    const tag = s.slice(i, i + 2), len = Number(s.slice(i + 2, i + 4));
+    if (!/^\\d\\d$/.test(tag) || Number.isNaN(len) || i + 4 + len > s.length) return null;
+    out[tag] = s.slice(i + 4, i + 4 + len); i += 4 + len;
+  }
+  return i === s.length ? out : null;
+}
+function decodeQris(payload) {
+  const box = document.getElementById("qrisDecode");
+  const p = payload.trim();
+  if (!p) { box.textContent = ""; return; }
+  const t = parseTlv(p);
+  if (!t || t["00"] !== "01") { box.textContent = "Payload tidak terbaca sebagai QRIS (format EMVCo tidak valid)."; return; }
+  const crcOk = p.slice(-4).toUpperCase() === crc16(p.slice(0, -4));
+  const acquirer = parseTlv(t["26"] || "") || {};
+  const qris = parseTlv(t["51"] || "") || {};
+  const rows = [
+    ["Jenis", t["01"] === "11" ? "Statis" : t["01"] === "12" ? "Dinamis" : t["01"]],
+    ["Merchant", t["59"]], ["Kota", t["60"]], ["MCC", t["52"]],
+    ["Acquirer", acquirer["00"]], ["NMID", qris["02"]],
+    ["Nominal", t["54"] ? "Rp" + Number(t["54"]).toLocaleString("id-ID") : "tidak ada (statis)"],
+    ["CRC", crcOk ? "valid" : "TIDAK VALID"],
+  ].filter(r => r[1]);
+  box.innerHTML = rows.map(r => "<strong>" + esc(r[0]) + ":</strong> " + esc(String(r[1]))).join("<br>") +
+    (t["01"] === "12" ? "<br>Ini QR dinamis, pakai QRIS statis merchant untuk akun." : "");
+}
+document.getElementById("staticQris").addEventListener("input", e => decodeQris(e.target.value));
+document.getElementById("qrisImage").addEventListener("change", async e => {
+  const file = e.target.files[0]; if (!file) return;
+  const box = document.getElementById("qrisDecode");
+  try {
+    let raw = "";
+    if ("BarcodeDetector" in window) {
+      const bitmap = await createImageBitmap(file);
+      const codes = await new BarcodeDetector({ formats: ["qr_code"] }).detect(bitmap);
+      if (codes.length) raw = codes[0].rawValue;
+    }
+    if (!raw && typeof jsQR === "function") {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const found = jsQR(img.data, img.width, img.height);
+      if (found) raw = found.data;
+    }
+    if (!raw) { box.textContent = "QR tidak ditemukan di gambar itu. Coba gambar QRIS yang lebih jelas."; return; }
+    document.getElementById("staticQris").value = raw;
+    decodeQris(raw);
+  } catch (err) { box.textContent = "Decode gagal: " + err.message; }
+});
 document.getElementById("shopeeForm").onsubmit = async e => {
   e.preventDefault(); const f = new FormData(e.target);
   try { await api("/admin/api/accounts", { method: "POST", body: JSON.stringify({

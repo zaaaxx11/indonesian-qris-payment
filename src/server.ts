@@ -6,6 +6,11 @@ import { ShopeePayAdapter } from "./providers/shopeepay.ts";
 import { GoPayAdapter } from "./providers/gopay.ts";
 import { isDashboardTheme, renderDashboard, type DashboardTheme } from "./dashboard.ts";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+// Vendored jsQR (Apache-2.0, see src/vendor/jsqr.LICENSE) so the dashboard
+// can decode an uploaded QRIS image locally in any browser.
+const jsqrSource = readFileSync(new URL("./vendor/jsqr.js", import.meta.url), "utf8");
 
 // Environment:
 //   PORT                listen port (default 8787)
@@ -120,9 +125,18 @@ const server = createServer(async (req, res) => {
         "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
         "x-content-type-options": "nosniff", "x-frame-options": "DENY",
         "referrer-policy": "no-referrer",
-        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src data: blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       });
       return res.end(renderDashboard(dashboardTheme));
+    }
+
+    if (path === "/admin/vendor/jsqr.js" && req.method === "GET") {
+      res.writeHead(200, {
+        "content-type": "text/javascript; charset=utf-8",
+        "cache-control": "private, max-age=86400",
+        "x-content-type-options": "nosniff",
+      });
+      return res.end(jsqrSource);
     }
 
     if (path === "/admin/api/login" && req.method === "POST") {

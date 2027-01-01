@@ -16,9 +16,12 @@ test("dashboard is payment-only and self-contained", () => {
   assert.match(html, /Hubungkan ShopeePay/);
   assert.match(html, /Hubungkan GoPay/);
   assert.match(html, /Approve manual/);
-  // No external assets: nothing to download, nothing leaks to a CDN.
+  // No external assets: nothing leaks to a CDN. The only script src is the
+  // vendored jsQR decoder served by the gateway itself for QRIS image decode.
   assert.doesNotMatch(html, /https?:\/\/(?!localhost)/);
-  assert.doesNotMatch(html, /<script src=/);
+  assert.doesNotMatch(html, /<script src="(?!\/admin\/vendor\/jsqr\.js")/);
+  assert.match(html, /qrisImage/);
+  assert.match(html, /decodeQris/);
   assert.doesNotMatch(html, /<link /);
 });
 
