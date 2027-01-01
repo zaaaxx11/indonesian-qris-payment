@@ -29,6 +29,12 @@ export class Store {
         tx_id TEXT PRIMARY KEY, account_id TEXT NOT NULL,
         invoice_id TEXT, seen_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+        provider TEXT, account_id TEXT, message TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_events_created ON events (created_at);
       CREATE TABLE IF NOT EXISTS webhook_deliveries (
         id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL, event TEXT NOT NULL,
         url TEXT NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
@@ -153,6 +159,36 @@ export class Store {
     return this.db.prepare(
       "SELECT * FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at LIMIT ?",
     ).all(now, limit) as Record<string, unknown>[];
+  }
+
+  addEvent(kind: string, message: string, opts: { provider?: string; accountId?: string; now?: number } = {}): void {
+    this.db.prepare("INSERT INTO events (kind, provider, account_id, message, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(kind, opts.provider ?? null, opts.accountId ?? null, message, opts.now ?? Date.now());
+  }
+
+  listEvents(limit = 50): Record<string, unknown>[] {
+    return this.db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?").all(limit) as Record<string, unknown>[];
+  }
+
+  // Autoprune: operational logs and finished webhook deliveries older
+  // than the retention window. Invoices and seen_transactions are
+  // financial records and are never pruned here.
+  prune(retentionMs: number, now: number): { events: number; deliveries: number } {
+    const cutoff = now - retentionMs;
+    const events = this.db.prepare("DELETE FROM events WHERE created_at < ?").run(cutoff);
+    const deliveries = this.db.prepare(
+      "DELETE FROM webhook_deliveries WHERE status IN ('delivered', 'dead') AND created_at < ?",
+    ).run(cutoff);
+    return { events: Number(events.changes), deliveries: Number(deliveries.changes) };
+  }
+
+  // Paid revenue since a timestamp, split per provider.
+  revenueSince(since: number): { provider: string; txCount: number; amount: number }[] {
+    const rows = this.db.prepare(
+      `SELECT provider, COUNT(*) AS c, COALESCE(SUM(total_amount), 0) AS s
+       FROM invoices WHERE status = 'paid' AND paid_at >= ? GROUP BY provider`,
+    ).all(since) as Record<string, unknown>[];
+    return rows.map((r) => ({ provider: String(r.provider), txCount: Number(r.c), amount: Number(r.s) }));
   }
 
   updateDelivery(id: string, patch: { attempts: number; status: string; nextAttemptAt: number; lastError: string | null }): void {

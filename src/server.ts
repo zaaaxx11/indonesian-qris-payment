@@ -16,6 +16,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 //   WEBHOOK_SECRET      HMAC secret for outbound webhooks
 //   POLL_INTERVAL_MS    provider polling interval while invoices pending (default 10000)
 //   DASHBOARD_THEME     studio | kaku | ops | minimal (default kaku)
+//   LOG_RETENTION_DAYS  event log autoprune window (default 30)
 
 const apiKey = process.env.API_KEY ?? "";
 const adminKey = process.env.ADMIN_KEY ?? "";
@@ -105,14 +106,32 @@ const server = createServer(async (req, res) => {
         const invoices = store.listInvoices(50);
         const dayStart = Math.floor((Date.now() + 7 * 3600_000) / 86400_000) * 86400_000 - 7 * 3600_000;
         const paidToday = invoices.filter((i) => i.status === "paid" && (i.paidAt ?? 0) >= dayStart);
+        const revenue = (since: number) => {
+          const rows = store.revenueSince(since);
+          const byProvider: Record<string, { txCount: number; amount: number }> = {
+            shopeepay: { txCount: 0, amount: 0 }, gopay: { txCount: 0, amount: 0 },
+          };
+          for (const row of rows) byProvider[row.provider] = { txCount: row.txCount, amount: row.amount };
+          return {
+            total: rows.reduce((sum, r) => sum + r.amount, 0),
+            txCount: rows.reduce((sum, r) => sum + r.txCount, 0),
+            byProvider,
+          };
+        };
         return json(res, 200, {
           accounts: accounts.map(accountView), invoices,
+          events: store.listEvents(50),
           stats: {
             accounts: accounts.length,
             healthyAccounts: accounts.filter((a) => a.health === "healthy").length,
             pending: store.pendingInvoices().length,
             paidToday: paidToday.length,
             paidAmountToday: paidToday.reduce((sum, i) => sum + i.totalAmount, 0),
+            revenue: {
+              today: revenue(dayStart),
+              last7Days: revenue(dayStart - 6 * 86400_000),
+              last30Days: revenue(dayStart - 29 * 86400_000),
+            },
           },
         });
       }
@@ -238,11 +257,13 @@ const port = Number(process.env.PORT ?? 8787);
 server.listen(port, () => console.log(`qris-gateway listening on :${port}`));
 
 const pollMs = Number(process.env.POLL_INTERVAL_MS ?? 10_000);
+const logRetentionMs = Number(process.env.LOG_RETENTION_DAYS ?? 30) * 86400_000;
 setInterval(async () => {
   try {
     if (store.pendingInvoices().length > 0) await gateway.pollOnce();
     else gateway.sweepExpired();
     await gateway.dispatchWebhooks();
+    store.prune(logRetentionMs, Date.now());
   } catch (err) {
     console.error("poll loop error", err);
   }

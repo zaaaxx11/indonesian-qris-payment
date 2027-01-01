@@ -210,6 +210,15 @@ session health, recent invoices, manual approval, poll-now, connect
 ShopeePay by pasting the merchant token, connect GoPay with an OTP
 (the static QRIS is pulled from GoBiz automatically), and a test
 invoice form. Sessions are stored encrypted and never shown again.
+Revenue summary switches between today, 7 days, and 30 days, with
+ShopeePay and GoPay filter buttons. Operational events (invoice
+created, payment matched, manual approval, session expired, rate
+limited) are stored in an event log and autopruned after
+`LOG_RETENTION_DAYS` (default 30); invoices are never pruned.
+Provider limits are recognized from signals, not guessed: HTTP 429
+puts the account into cooldown, an expired session marks it
+unhealthy, and your own daily caps stop round robin before the
+provider has to.
 
 Four themes ship for everyone, switchable in the top bar and
 remembered per browser: **Studio** (light, shadcn-style), **Kaku
@@ -231,6 +240,7 @@ no frontend build, no extra dependencies, no external assets.
 | `PORT` | | `8787` | Listen port |
 | `POLL_INTERVAL_MS` | | `10000` | Feed polling interval while invoices pending |
 | `DASHBOARD_THEME` | | `kaku` | Default dashboard theme: `studio`, `kaku`, `ops`, or `minimal` |
+| `LOG_RETENTION_DAYS` | | `30` | Event log autoprune window in days |
 
 ## Design decisions worth knowing
 
@@ -277,7 +287,7 @@ test/               node:test suites, synthetic fixtures only
 npm test
 ```
 
-Fourteen tests cover EMV conversion, unique-code allocation without
+Fifteen tests cover EMV conversion, unique-code allocation without
 collisions, round robin and health, exact matching with anti-replay,
 signed webhooks, expiry, and both provider adapters against mock feeds
 including GoPay token refresh.

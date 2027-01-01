@@ -58,6 +58,8 @@ export class Gateway {
       ? (this.secretBox ? this.secretBox.encrypt(input.session) : (() => { throw new Error("secret box required to store sessions"); })())
       : null;
     this.store.addAccount(account, sessionEnc);
+    this.store.addEvent("account.connected", `${input.provider} account connected: ${account.merchantName}`,
+      { provider: input.provider, accountId: account.id, now: this.opts.now() });
     return account;
   }
 
@@ -103,6 +105,8 @@ export class Gateway {
       paidAt: null,
     };
     this.store.addInvoice(invoice);
+    this.store.addEvent("invoice.created", `invoice ${invoice.id} total ${total} via ${account.provider}`,
+      { provider: account.provider, accountId: account.id, now });
     return invoice;
   }
 
@@ -125,6 +129,8 @@ export class Gateway {
     const now = this.opts.now();
     if (this.store.transitionInvoice(id, "paid", { matchedTxId: `manual:${note}`, paidAt: now })) {
       const updated = { ...inv, status: "paid" as const, paidAt: now, matchedTxId: `manual:${note}` };
+      this.store.addEvent("payment.manual", `invoice ${id} approved manually (${note})`,
+        { provider: inv.provider, accountId: inv.accountId, now });
       this.queueWebhook(updated, "payment.paid");
       return updated;
     }
@@ -173,15 +179,21 @@ export class Gateway {
           if (this.store.transitionInvoice(invoice.id, "paid", { matchedTxId: tx.id, paidAt: now })) {
             const updated = { ...invoice, status: "paid" as const, paidAt: now, matchedTxId: tx.id };
             matched.push(updated);
+            this.store.addEvent("payment.matched", `invoice ${invoice.id} paid ${invoice.totalAmount} tx ${tx.id}`,
+              { provider: account.provider, accountId, now });
             this.queueWebhook(updated, "payment.paid");
           }
         }
       } catch (err) {
         if (err instanceof SessionExpiredError) {
           this.store.setAccountHealth(accountId, "unhealthy");
+          this.store.addEvent("limit.session_expired", `${account.provider} session expired, re-login required`,
+            { provider: account.provider, accountId, now });
           errors.push({ accountId, error: "session expired, re-login required" });
         } else if (err instanceof ProviderRateLimitError) {
           this.store.setAccountHealth(accountId, "cooldown", now + err.retryAfterMs);
+          this.store.addEvent("limit.rate_limited", `${account.provider} rate limited, cooldown ${Math.round(err.retryAfterMs / 1000)}s`,
+            { provider: account.provider, accountId, now });
           errors.push({ accountId, error: "provider rate limited, cooling down" });
         } else {
           errors.push({ accountId, error: err instanceof Error ? err.message : String(err) });

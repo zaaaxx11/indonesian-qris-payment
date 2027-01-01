@@ -27,6 +27,10 @@ export function renderDashboard(defaultTheme: DashboardTheme): string {
 html[data-theme="kaku"]{--bg:#0a0c12;--panel:#12151f;--text:#f3f4f6;--muted:#9aa3b2;--border:#262b3a;--accent:#ee4d2d;--radius:0px}
 html[data-theme="ops"]{--bg:#050807;--panel:#0b100e;--text:#d7ffe9;--muted:#7fae94;--border:#1c2b23;--accent:#00aa5b;--radius:6px;--font:ui-monospace,SFMono-Regular,Menlo,monospace}
 html[data-theme="minimal"]{--bg:#fff;--panel:#fff;--text:#111;--muted:#777;--border:#e8e8e8;--accent:#111;--radius:8px}
+html[data-mode="light"][data-theme="kaku"]{--bg:#f4f4f6;--panel:#fff;--text:#14161a;--muted:#626a78;--border:#d9dce3;--accent:#ee4d2d}
+html[data-mode="light"][data-theme="ops"]{--bg:#eef5f0;--panel:#fff;--text:#10231a;--muted:#4d6b5a;--border:#cfded4;--accent:#007a43}
+html[data-mode="dark"][data-theme="studio"]{--bg:#0c0e13;--panel:#151922;--text:#f3f4f6;--muted:#9aa3b2;--border:#262b3a;--accent:#f3f4f6;--on-accent:#111827}
+html[data-mode="dark"][data-theme="minimal"]{--bg:#0a0a0a;--panel:#111;--text:#f5f5f5;--muted:#999;--border:#2a2a2a;--accent:#f5f5f5;--on-accent:#111}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px}
 html[data-theme="kaku"] body{background-image:linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);background-size:56px 56px}
 a{color:inherit}.layout{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
@@ -78,16 +82,34 @@ button.ghost{background:transparent;color:var(--text);border-color:var(--border)
       <a href="#overview" class="active">Overview</a>
       <a href="#accounts">Akun merchant</a>
       <a href="#invoices">Invoice</a>
-      <a href="#connect">Hubungkan akun</a>
+      <a href="#connect-shopee">Hubungkan ShopeePay</a>
+      <a href="#connect-gopay">Hubungkan GoPay</a>
     </nav>
   </aside>
   <main>
     <div class="top">
       <div><h1>Payment dashboard</h1><div class="sub">Akun merchant, invoice QRIS, dan rekonsiliasi. Hanya payment.</div></div>
-      <div class="row"><div class="themes" id="themes"></div><button class="ghost" id="logout">Keluar</button></div>
+      <div class="row"><div class="themes" id="themes"></div><button class="ghost" id="modeToggle">Day / Night</button><button class="ghost" id="logout">Keluar</button></div>
     </div>
     <div id="msg" class="msg hidden"></div>
 
+    <section class="panel" style="margin-bottom:12px">
+      <div class="top"><h2>Summary revenue</h2>
+        <div class="row">
+          <div class="themes" id="periodButtons">
+            <button class="ghost on" data-period="today">Hari ini</button>
+            <button class="ghost" data-period="last7Days">7 hari</button>
+            <button class="ghost" data-period="last30Days">30 hari</button>
+          </div>
+          <div class="themes" id="providerButtons">
+            <button class="ghost on" data-provider="">Semua</button>
+            <button class="ghost" data-provider="shopeepay">ShopeePay</button>
+            <button class="ghost" data-provider="gopay">GoPay</button>
+          </div>
+        </div>
+      </div>
+      <div id="revenueBox" class="cards" style="margin:12px 0 0"></div>
+    </section>
     <section id="overview" class="cards"></section>
 
     <section id="accounts" class="panel" style="margin-bottom:12px">
@@ -100,8 +122,14 @@ button.ghost{background:transparent;color:var(--text);border-color:var(--border)
       <div id="invoiceTable"></div>
     </section>
 
+    <section class="panel" style="margin-bottom:12px">
+      <h2>Logs</h2>
+      <p class="sub">Tersimpan di database gateway, autoprune setelah masa retensi (default 30 hari).</p>
+      <div id="eventTable"></div>
+    </section>
+
     <div class="grid" id="connect">
-      <section class="panel">
+      <section class="panel" id="connect-shopee">
         <h2>Hubungkan ShopeePay</h2>
         <form id="shopeeForm">
           <label>Label<input name="label" placeholder="ShopeePay utama" required></label>
@@ -110,7 +138,7 @@ button.ghost{background:transparent;color:var(--text);border-color:var(--border)
           <button type="submit">Simpan akun ShopeePay</button>
         </form>
       </section>
-      <section class="panel">
+      <section class="panel" id="connect-gopay">
         <h2>Hubungkan GoPay</h2>
         <form id="gopayOtpForm">
           <label>Nomor HP merchant<input name="phone" inputmode="tel" placeholder="08xxxxxxxxxx" required></label>
@@ -147,6 +175,40 @@ for (const t of themes) {
     themeBox.querySelectorAll("button").forEach(x => x.classList.remove("on")); b.classList.add("on"); };
   themeBox.appendChild(b);
 }
+const savedMode = localStorage.getItem("qris-dashboard-mode");
+document.documentElement.dataset.mode = savedMode || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+document.getElementById("modeToggle").onclick = () => {
+  const next = document.documentElement.dataset.mode === "dark" ? "light" : "dark";
+  document.documentElement.dataset.mode = next;
+  localStorage.setItem("qris-dashboard-mode", next);
+};
+let selectedPeriod = "today";
+let selectedProvider = "";
+let lastData = null;
+function renderRevenue() {
+  if (!lastData) return;
+  const r = lastData.stats.revenue[selectedPeriod];
+  const pick = selectedProvider ? r.byProvider[selectedProvider] : { txCount: r.txCount, amount: r.total };
+  const label = selectedProvider === "shopeepay" ? "ShopeePay" : selectedProvider === "gopay" ? "GoPay" : "Semua provider";
+  document.getElementById("revenueBox").innerHTML = [
+    ["Revenue " + label, rupiah(pick.amount)],
+    ["Transaksi lunas", pick.txCount],
+    ["ShopeePay", rupiah(r.byProvider.shopeepay.amount)],
+    ["GoPay", rupiah(r.byProvider.gopay.amount)],
+  ].map(([l, v]) => '<div class="card"><div class="label">' + l + '</div><div class="value">' + v + "</div></div>").join("");
+  const rows = lastData.invoices.filter(i => !selectedProvider || i.provider === selectedProvider);
+  document.getElementById("invoiceTable").dataset.filtered = rows.length;
+}
+document.querySelectorAll("#periodButtons button").forEach(b => b.onclick = () => {
+  selectedPeriod = b.dataset.period;
+  document.querySelectorAll("#periodButtons button").forEach(x => x.classList.toggle("on", x === b));
+  renderRevenue();
+});
+document.querySelectorAll("#providerButtons button").forEach(b => b.onclick = () => {
+  selectedProvider = b.dataset.provider;
+  document.querySelectorAll("#providerButtons button").forEach(x => x.classList.toggle("on", x === b));
+  renderRevenue(); load();
+});
 const rupiah = n => "Rp" + Number(n).toLocaleString("id-ID");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function showMsg(text, id = "msg") { const el = document.getElementById(id); el.textContent = text; el.classList.remove("hidden"); }
@@ -159,6 +221,7 @@ async function api(path, options = {}) {
 async function load() {
   try {
     const data = await api("/admin/api/overview");
+    lastData = data; renderRevenue();
     document.getElementById("login").classList.add("hidden");
     document.getElementById("app").classList.remove("hidden");
     const s = data.stats;
@@ -174,14 +237,20 @@ async function load() {
           "</td><td><button class='ghost' data-toggle='" + esc(a.id) + "' data-health='" + esc(a.health) + "'>" +
           (a.health === "disabled" ? "Aktifkan" : "Nonaktifkan") + "</button></td></tr>").join("") + "</table>"
       : "<p class='sub'>Belum ada akun merchant. Hubungkan ShopeePay atau GoPay di bawah.</p>";
-    document.getElementById("invoiceTable").innerHTML = data.invoices.length
+    const visibleInvoices = data.invoices.filter(i => !selectedProvider || i.provider === selectedProvider);
+    document.getElementById("invoiceTable").innerHTML = visibleInvoices.length
       ? "<table><tr><th>Invoice</th><th>Provider</th><th>Total bayar</th><th>Status</th><th>Dibuat</th><th></th></tr>" +
-        data.invoices.map(i => "<tr><td class='mono'>" + esc(i.id) + "<div class='sub'>" + esc(i.reference) + "</div></td><td>" +
+        visibleInvoices.map(i => "<tr><td class='mono'>" + esc(i.id) + "<div class='sub'>" + esc(i.reference) + "</div></td><td>" +
           esc(i.provider) + "</td><td>" + rupiah(i.totalAmount) + "<div class='sub'>" + rupiah(i.baseAmount) + " + kode " + i.uniqueCode +
           "</div></td><td class='" + esc(i.status) + "'>" + esc(i.status) + "</td><td>" + new Date(i.createdAt).toLocaleString("id-ID") +
           "</td><td>" + (i.status === "pending" ? "<button class='ghost' data-approve='" + esc(i.id) + "'>Approve manual</button>" : "") +
           "</td></tr>").join("") + "</table>"
       : "<p class='sub'>Belum ada invoice.</p>";
+    document.getElementById("eventTable").innerHTML = data.events.length
+      ? "<table><tr><th>Waktu</th><th>Jenis</th><th>Provider</th><th>Pesan</th></tr>" +
+        data.events.map(e => "<tr><td>" + new Date(e.created_at).toLocaleString("id-ID") + "</td><td class='mono'>" +
+          esc(e.kind) + "</td><td>" + esc(e.provider || "-") + "</td><td>" + esc(e.message) + "</td></tr>").join("") + "</table>"
+      : "<p class='sub'>Belum ada log.</p>";
     document.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => {
       if (!confirm("Approve manual invoice ini? Pastikan mutasi sudah kamu cek sendiri.")) return;
       await api("/admin/api/invoices/" + b.dataset.approve + "/approve", { method: "POST", body: "{}" }); load();

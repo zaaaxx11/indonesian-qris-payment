@@ -21,3 +21,16 @@ test("dashboard is payment-only and self-contained", () => {
   assert.doesNotMatch(html, /<script src=/);
   assert.doesNotMatch(html, /<link /);
 });
+
+import { Store } from "../src/store.ts";
+
+test("event log autoprunes old entries, revenue splits per provider", () => {
+  const store = new Store(":memory:");
+  const now = Date.now();
+  store.addEvent("payment.matched", "baru", { provider: "gopay", now });
+  store.addEvent("payment.matched", "lama", { provider: "gopay", now: now - 40 * 86400_000 });
+  const pruned = store.prune(30 * 86400_000, now);
+  assert.equal(pruned.events, 1);
+  assert.equal(store.listEvents().length, 1);
+  assert.deepEqual(store.revenueSince(now - 86400_000), []);
+});
