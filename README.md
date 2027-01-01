@@ -288,7 +288,7 @@ test/               node:test suites, synthetic fixtures only
 npm test
 ```
 
-Fifteen tests cover EMV conversion, unique-code allocation without
+Twenty tests cover EMV conversion, unique-code allocation without
 collisions, round robin and health, exact matching with anti-replay,
 signed webhooks, expiry, and both provider adapters against mock feeds
 including GoPay token refresh.

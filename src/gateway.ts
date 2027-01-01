@@ -24,6 +24,7 @@ export class Gateway {
   private opts: Required<Omit<GatewayOptions, "webhookSecret">> & { webhookSecret: string };
   private pollInFlight = new Set<string>();
   private rateLimitStreak = new Map<string, number>();
+  private dispatchInFlight = false;
 
   constructor(store: Store, secretBox: SecretBox | null, opts: GatewayOptions = {}) {
     this.store = store;
@@ -46,6 +47,10 @@ export class Gateway {
     provider: ProviderName; label: string; staticQris: string;
     session?: string; weight?: number;
   }): MerchantAccount {
+    if (input.provider !== "shopeepay" && input.provider !== "gopay") {
+      throw new Error("provider must be shopeepay or gopay");
+    }
+    if (!input.label || input.label.length > 100) throw new Error("label required, max 100 chars");
     const info = inspectQris(input.staticQris);
     if (info.dynamic) throw new Error("staticQris must be a static payload (tag 01 = 11)");
     const account: MerchantAccount = {
@@ -98,7 +103,17 @@ export class Gateway {
   createInvoice(input: CreateInvoiceInput): Invoice {
     const existing = this.store.getInvoiceByIdempotency(input.idempotencyKey);
     if (existing) return existing;
-    if (!Number.isInteger(input.amount) || input.amount <= 0) throw new Error("amount must be positive integer rupiah");
+    if (!Number.isInteger(input.amount) || input.amount <= 0 || input.amount > 100_000_000) {
+      throw new Error("amount must be positive integer rupiah, max 100000000");
+    }
+    if (input.provider && input.provider !== "shopeepay" && input.provider !== "gopay") {
+      throw new Error("provider must be shopeepay or gopay");
+    }
+    if (!input.reference || input.reference.length > 128) throw new Error("reference required, max 128 chars");
+    if (!input.idempotencyKey || input.idempotencyKey.length > 128) {
+      throw new Error("idempotencyKey required, max 128 chars");
+    }
+    if (input.callbackUrl) assertSafeCallbackUrl(input.callbackUrl);
     const now = this.opts.now();
     const account = this.pool.pick(now, input.provider);
     const pendingTotals = new Set(this.store.pendingInvoices(account.id).map((i) => i.totalAmount));
@@ -117,7 +132,7 @@ export class Gateway {
       qrPayload: toDynamic(account.staticQris, total),
       callbackUrl: input.callbackUrl ?? null, idempotencyKey: input.idempotencyKey,
       matchedTxId: null, createdAt: now,
-      expiresAt: now + (input.expiresInSeconds ?? this.opts.defaultExpirySeconds) * 1000,
+      expiresAt: now + Math.min(Math.max(input.expiresInSeconds ?? this.opts.defaultExpirySeconds, 60), 86400) * 1000,
       paidAt: null,
     };
     this.store.addInvoice(invoice);
@@ -250,6 +265,16 @@ export class Gateway {
   }
 
   async dispatchWebhooks(fetchFn: typeof fetch = fetch): Promise<void> {
+    if (this.dispatchInFlight) return; // overlapping loops must not double-send
+    this.dispatchInFlight = true;
+    try {
+      await this.dispatchWebhooksInner(fetchFn);
+    } finally {
+      this.dispatchInFlight = false;
+    }
+  }
+
+  private async dispatchWebhooksInner(fetchFn: typeof fetch): Promise<void> {
     const now = this.opts.now();
     for (const d of this.store.dueDeliveries(now)) {
       const attempts = Number(d.attempts) + 1;
@@ -280,5 +305,30 @@ export class Gateway {
         });
       }
     }
+  }
+}
+
+// Webhook targets must be public HTTPS. This blocks the classic SSRF
+// shapes (cloud metadata, localhost, private ranges) at invoice
+// creation; DNS rebinding remains a deployment concern, so run the
+// gateway where outbound traffic to internal services is firewalled.
+export function assertSafeCallbackUrl(raw: string): void {
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new Error("callback_url must be a valid URL"); }
+  if (url.protocol !== "https:") throw new Error("callback_url must use https");
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+    throw new Error("callback_url host not allowed");
+  }
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) || (a === 169 && b === 254) || a >= 224) {
+      throw new Error("callback_url host not allowed");
+    }
+  }
+  if (host.includes(":") && (host === "::1" || host.startsWith("fe80") || host.startsWith("fc") || host.startsWith("fd"))) {
+    throw new Error("callback_url host not allowed");
   }
 }

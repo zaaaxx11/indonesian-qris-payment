@@ -33,10 +33,15 @@ const gopayAdapter = new GoPayAdapter();
 gateway.registerAdapter(gopayAdapter);
 const dashboardTheme: DashboardTheme = isDashboardTheme(process.env.DASHBOARD_THEME)
   ? process.env.DASHBOARD_THEME : "kaku";
-const adminSessions = new Set<string>();
+const adminSessions = new Map<string, number>(); // token -> expiry epoch ms
+const loginAttempts = new Map<string, { count: number; lockedUntil: number }>();
 
 function json(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json" });
+  res.writeHead(status, {
+    "content-type": "application/json",
+    "x-content-type-options": "nosniff",
+    "cache-control": "no-store",
+  });
   res.end(JSON.stringify(body));
 }
 
@@ -52,20 +57,24 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
 }
 
-function authorized(req: IncomingMessage, key: string): boolean {
-  return req.headers.authorization === `Bearer ${key}`;
-}
-
 function keyMatches(given: string, expected: string): boolean {
   const a = Buffer.from(given); const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function authorized(req: IncomingMessage, key: string): boolean {
+  const header = req.headers.authorization ?? "";
+  return header.startsWith("Bearer ") && keyMatches(header.slice(7), key);
 }
 
 function adminAuthorized(req: IncomingMessage): boolean {
   if (authorized(req, adminKey)) return true;
   const cookie = req.headers.cookie ?? "";
   const match = cookie.match(/(?:^|;\s*)qris_admin=([^;]+)/);
-  return match ? adminSessions.has(match[1]) : false;
+  if (!match) return false;
+  const expiry = adminSessions.get(match[1]);
+  if (!expiry || expiry < Date.now()) { adminSessions.delete(match[1]); return false; }
+  return true;
 }
 
 function accountView(account: ReturnType<Store["listAccounts"]>[number]) {
@@ -80,16 +89,33 @@ const server = createServer(async (req, res) => {
     if (path === "/healthz") return json(res, 200, { ok: true });
 
     if ((path === "/admin" || path === "/") && req.method === "GET") {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+        "x-content-type-options": "nosniff", "x-frame-options": "DENY",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      });
       return res.end(renderDashboard(dashboardTheme));
     }
 
     if (path === "/admin/api/login" && req.method === "POST") {
+      const ip = req.socket.remoteAddress ?? "unknown";
+      const attempt = loginAttempts.get(ip);
+      if (attempt && attempt.lockedUntil > Date.now()) {
+        return json(res, 429, { error: "terlalu banyak percobaan, coba lagi nanti" });
+      }
       const b = await readBody(req);
-      if (!keyMatches(String(b.admin_key ?? ""), adminKey)) return json(res, 401, { error: "admin key salah" });
+      if (!keyMatches(String(b.admin_key ?? ""), adminKey)) {
+        const count = (attempt?.count ?? 0) + 1;
+        loginAttempts.set(ip, { count, lockedUntil: count >= 5 ? Date.now() + 15 * 60_000 : 0 });
+        store.addEvent("auth.login_failed", `admin login failed from ${ip}`);
+        return json(res, 401, { error: "admin key salah" });
+      }
+      loginAttempts.delete(ip);
       const token = randomBytes(32).toString("hex");
-      adminSessions.add(token);
-      res.setHeader("set-cookie", `qris_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`);
+      adminSessions.set(token, Date.now() + 86400_000);
+      const secure = req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
+      res.setHeader("set-cookie", `qris_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400${secure}`);
       return json(res, 200, { ok: true });
     }
 
